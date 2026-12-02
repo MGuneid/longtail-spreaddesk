@@ -1,0 +1,158 @@
+/**
+ * Quantitative execution-spread & $1,000 live-OHLCV paper-trade / What-If DCA simulator.
+ */
+
+export function computeExecutionSpread({
+  coinGeckoPriceUsd,
+  usdNotional,
+  outAmountRaw,
+  tokenDecimals,
+}) {
+  const cgPrice = Number(coinGeckoPriceUsd || 0);
+  const notional = Number(usdNotional || 0);
+  const decimals = Number(tokenDecimals ?? 6);
+  const outNum = Number(outAmountRaw || 0);
+  const tokensOut = decimals >= 0 ? outNum / 10 ** decimals : 0;
+
+  if (cgPrice <= 0 || notional <= 0 || tokensOut <= 0) {
+    return {
+      valid: false,
+      coinGeckoPriceUsd: cgPrice,
+      jupiterEffectivePriceUsd: null,
+      tokensOut,
+      spreadBps: null,
+      spreadPct: null,
+      direction: 'UNAVAILABLE',
+    };
+  }
+
+  const jupPrice = notional / tokensOut;
+  const spreadRatio = (jupPrice - cgPrice) / cgPrice;
+  const spreadBps = Math.round(spreadRatio * 10_000);
+
+  let direction = 'AT_PAR';
+  if (spreadBps > 25) direction = 'DEX_PREMIUM';
+  else if (spreadBps < -25) direction = 'DEX_DISCOUNT';
+
+  return {
+    valid: true,
+    coinGeckoPriceUsd: cgPrice,
+    jupiterEffectivePriceUsd: jupPrice,
+    tokensOut,
+    spreadBps,
+    spreadPct: Math.round(spreadRatio * 10_000) / 100,
+    direction,
+  };
+}
+
+function calcMaxDrawdownPct(values) {
+  let peak = 0;
+  let maxDd = 0;
+  for (const v of values) {
+    if (v > peak) peak = v;
+    if (peak > 0) {
+      const dd = ((peak - v) / peak) * 100;
+      if (dd > maxDd) maxDd = dd;
+    }
+  }
+  return Math.round(maxDd * 100) / 100;
+}
+
+export function simulatePaperDca({ ohlcvList, budgetUsd = 1000, tranches = 8 }) {
+  const raw = Array.isArray(ohlcvList) ? ohlcvList : [];
+  const candles = raw
+    .map((c) => ({
+      tsSec: Number(c[0]),
+      open: Number(c[1]),
+      high: Number(c[2]),
+      low: Number(c[3]),
+      close: Number(c[4]),
+      volume: Number(c[5] || 0),
+    }))
+    .filter((c) => Number.isFinite(c.tsSec) && c.close > 0)
+    .sort((a, b) => a.tsSec - b.tsSec);
+
+  if (candles.length < 2) {
+    return { ok: false, error: 'At least 2 live OHLCV candles are required for simulation' };
+  }
+
+  const budget = Math.max(10, Number(budgetUsd) || 1000);
+  const nTranches = Math.max(2, Math.min(candles.length, Math.round(Number(tranches) || 8)));
+  const sliceIndices = new Set();
+  for (let i = 0; i < nTranches; i += 1) {
+    const idx = Math.floor((i * (candles.length - 1)) / (nTranches - 1));
+    sliceIndices.add(idx);
+  }
+  const actualTranches = sliceIndices.size;
+  const sliceUsd = budget / actualTranches;
+
+  const lumpTokens = budget / candles[0].close;
+  let dcaTokens = 0;
+  let cashRemaining = budget;
+  let spentUsd = 0;
+  let bestEntry = Infinity;
+  let worstEntry = 0;
+
+  const curve = [];
+  const lumpSeries = [];
+  const dcaSeries = [];
+
+  candles.forEach((c, idx) => {
+    if (sliceIndices.has(idx)) {
+      const bought = sliceUsd / c.close;
+      dcaTokens += bought;
+      spentUsd += sliceUsd;
+      cashRemaining = Math.max(0, budget - spentUsd);
+      if (c.close < bestEntry) bestEntry = c.close;
+      if (c.close > worstEntry) worstEntry = c.close;
+    }
+
+    const lumpEquity = lumpTokens * c.close;
+    const dcaEquity = dcaTokens * c.close + cashRemaining;
+    lumpSeries.push(lumpEquity);
+    dcaSeries.push(dcaEquity);
+
+    curve.push({
+      tsSec: c.tsSec,
+      iso: new Date(c.tsSec * 1000).toISOString(),
+      close: c.close,
+      volume: c.volume,
+      boughtSlice: sliceIndices.has(idx),
+      lumpEquity: Math.round(lumpEquity * 100) / 100,
+      dcaEquity: Math.round(dcaEquity * 100) / 100,
+    });
+  });
+
+  const endPrice = candles[candles.length - 1].close;
+  const lumpFinalUsd = Math.round(lumpTokens * endPrice * 100) / 100;
+  const dcaFinalUsd = Math.round(dcaTokens * endPrice * 100) / 100;
+  const avgDcaEntry = dcaTokens > 0 ? budget / dcaTokens : endPrice;
+
+  return {
+    ok: true,
+    candlesUsed: candles.length,
+    budgetUsd: budget,
+    tranchesExecuted: actualTranches,
+    startUtc: curve[0].iso,
+    endUtc: curve[curve.length - 1].iso,
+    startPriceUsd: candles[0].close,
+    endPriceUsd: endPrice,
+    lumpSum: {
+      finalUsd: lumpFinalUsd,
+      pnlUsd: Math.round((lumpFinalUsd - budget) * 100) / 100,
+      returnPct: Math.round(((lumpFinalUsd - budget) / budget) * 10_000) / 100,
+      maxDrawdownPct: calcMaxDrawdownPct(lumpSeries),
+    },
+    dca: {
+      finalUsd: dcaFinalUsd,
+      pnlUsd: Math.round((dcaFinalUsd - budget) * 100) / 100,
+      returnPct: Math.round(((dcaFinalUsd - budget) / budget) * 10_000) / 100,
+      avgEntryUsd: avgDcaEntry,
+      bestEntryUsd: bestEntry,
+      worstEntryUsd: worstEntry,
+      maxDrawdownPct: calcMaxDrawdownPct(dcaSeries),
+    },
+    dcaEdgeUsd: Math.round((dcaFinalUsd - lumpFinalUsd) * 100) / 100,
+    curve,
+  };
+}
