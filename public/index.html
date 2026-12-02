@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>LongTail SpreadDesk — RWA, DEX Spread &amp; Paper DCA Terminal</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div>
+        <h1>LongTail SpreadDesk</h1>
+        <p class="subtitle">Solana Tokenized Equities / RWA Spread Monitor &amp; Live-OHLCV Paper Simulator</p>
+      </div>
+      <div class="topbar-right">
+        <span id="tier-pill" class="pill">Loading...</span>
+        <a class="attribution-badge" href="https://www.coingecko.com/en/api" target="_blank" rel="noopener noreferrer">
+          Data by CoinGecko API
+        </a>
+      </div>
+    </header>
+
+    <main class="layout">
+      <nav class="tab-bar">
+        <button class="nav-btn active" data-view="view-spread" type="button">Solana Spread &amp; DCA Simulator</button>
+        <button class="nav-btn" data-view="view-rwa" type="button">Tokenized Stocks &amp; RWA Desk</button>
+      </nav>
+
+      <section id="view-spread" class="view active">
+        <div class="grid-two">
+          <div class="panel">
+            <h2>Live Solana Pool vs. Jupiter Execution</h2>
+            <p class="muted">Click any pool to compute real $100 USDC Jupiter spread and run the live OHLCV simulator.</p>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Pool / DEX</th>
+                    <th>Spot USD</th>
+                    <th>Liquidity</th>
+                    <th>24h Vol</th>
+                    <th>24h Chg</th>
+                  </tr>
+                </thead>
+                <tbody id="sol-pools-body">
+                  <tr><td colspan="5" class="muted">Loading Solana pools...</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="panel">
+            <h2>$1,000 Paper-Trade &amp; What-If DCA Simulator</h2>
+            <div id="spread-banner" class="spread-banner">
+              Select a pool on the left to measure Jupiter execution spread vs CoinGecko spot.
+            </div>
+            <form id="sim-form" class="sim-form">
+              <label>
+                Budget ($)
+                <input id="sim-budget" type="number" min="10" max="1000000" value="1000" />
+              </label>
+              <label>
+                DCA Slices
+                <input id="sim-tranches" type="number" min="2" max="48" value="8" />
+              </label>
+              <label>
+                Timeframe
+                <select id="sim-timeframe">
+                  <option value="hour" selected>Hourly (48h)</option>
+                  <option value="minute">Minute (48m)</option>
+                  <option value="day">Daily (48d)</option>
+                </select>
+              </label>
+              <button type="submit">Run Simulation</button>
+            </form>
+
+            <div id="sim-kpis" class="kpi-grid"></div>
+            <div id="equity-chart" class="chart-box">
+              <p class="muted">Live SVG equity curve renders here after selecting a pool.</p>
+            </div>
+            <div class="attribution-line">
+              Live candle &amp; pricing telemetry: <a href="https://www.coingecko.com/en/api" target="_blank" rel="noopener noreferrer">Data by CoinGecko API</a>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section id="view-rwa" class="view">
+        <div class="grid-two">
+          <div class="panel">
+            <h2>Tokenized Stocks (CoinGecko Category)</h2>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Asset</th>
+                    <th>Price</th>
+                    <th>24h</th>
+                    <th>Market Cap</th>
+                    <th>24h Vol</th>
+                  </tr>
+                </thead>
+                <tbody id="stocks-body">
+                  <tr><td colspan="5" class="muted">Loading tokenized stocks...</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="panel">
+            <h2>Real-World Assets (RWA) &amp; Trending</h2>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Asset</th>
+                    <th>Price</th>
+                    <th>24h</th>
+                    <th>Market Cap</th>
+                    <th>24h Vol</th>
+                  </tr>
+                </thead>
+                <tbody id="rwa-body">
+                  <tr><td colspan="5" class="muted">Loading RWA markets...</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <span>LongTail SpreadDesk — Real-Time Spreads &amp; Paper DCA Terminal</span>
+      <a href="https://www.coingecko.com/en/api" target="_blank" rel="noopener noreferrer">Data by CoinGecko API</a>
+    </footer>
+
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>
