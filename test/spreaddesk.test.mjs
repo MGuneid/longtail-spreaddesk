@@ -36,8 +36,11 @@ test('simulatePaperDca computes lump sum vs DCA on dip-and-recovery OHLCV candle
   assert.equal(sim.curve.length, 4);
 });
 
-test('live HTTP integration serves CoinGecko RWA markets, Solana OHLCV simulation, and attribution without secret leaks', async () => {
-  const client = new SpreadMarketClient();
+const liveClient = new SpreadMarketClient();
+const LIVE_SKIP = liveClient.apiKey ? false : 'COINGECKO_API_KEY not set (live integration test skipped)';
+
+test('live HTTP integration serves CoinGecko RWA markets, Solana OHLCV simulation, and attribution without secret leaks', { skip: LIVE_SKIP }, async () => {
+  const client = liveClient;
   const server = createSpreadDeskServer({ client });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');

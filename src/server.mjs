@@ -166,7 +166,9 @@ export function createSpreadDeskServer(options = {}) {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const port = Number(process.env.PORT || 3102);
   const server = createSpreadDeskServer();
-  server.listen(port, '127.0.0.1', () => {
-    console.log(`LongTail SpreadDesk listening on http://127.0.0.1:${port} (Data by CoinGecko API)`);
+  // Local default is loopback only. Set HOST=0.0.0.0 when running inside a container or on a host.
+  const host = process.env.HOST || '127.0.0.1';
+  server.listen(port, host, () => {
+    console.log(`LongTail SpreadDesk listening on http://${host}:${port} (Data by CoinGecko API)`);
   });
 }
