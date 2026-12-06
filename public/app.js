@@ -5,7 +5,18 @@ function esc(v) {
   return String(v ?? '')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;');
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function activateView(viewId) {
+  for (const b of document.querySelectorAll('.nav-btn')) {
+    b.classList.toggle('active', b.dataset.view === viewId);
+  }
+  for (const v of document.querySelectorAll('.view')) {
+    v.classList.toggle('active', v.id === viewId);
+  }
 }
 
 function fmtUsd(n) {
@@ -176,7 +187,7 @@ async function runSpreadAndSim(pool) {
     fetch(`/api/spread/quote?mint=${encodeURIComponent(pool.baseMint)}&cgPrice=${pool.priceUsd}&usd=100`).then((r) => r.json()),
     fetch(`/api/simulate/dca?pool=${encodeURIComponent(pool.poolAddress)}&budget=${encodeURIComponent(budget)}&tranches=${encodeURIComponent(tranches)}&timeframe=${encodeURIComponent(timeframe)}&limit=48`).then((r) => r.json()),
     fetch(`/api/spread/curve?mint=${encodeURIComponent(pool.baseMint)}&cgPrice=${pool.priceUsd}`).then((r) => r.json()),
-    fetch(`/api/backtest/strategy?pool=${encodeURIComponent(pool.poolAddress)}&strategy=all&budget=${encodeURIComponent(budget)}&feeBps=${encodeURIComponent(feeBps)}&slippageBps=${encodeURIComponent(slipBps)}&timeframe=${encodeURIComponent(timeframe)}&limit=48`).then((r) => r.json()),
+    fetch(`/api/backtest/strategy?pool=${encodeURIComponent(pool.poolAddress)}&strategy=all&budget=${encodeURIComponent(budget)}&feeBps=${encodeURIComponent(feeBps)}&slippageBps=${encodeURIComponent(slipBps)}&tranches=${encodeURIComponent(tranches)}&timeframe=${encodeURIComponent(timeframe)}&limit=48`).then((r) => r.json()),
   ]);
 
   if (spreadRes.ok && spreadRes.spread?.valid) {
@@ -274,12 +285,17 @@ async function loadRwaMarkets() {
   }
   const solTbody = el('solana-rwa-body');
   if (solTbody && solRwaRes.assets) {
+    const base58Re = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
     solTbody.innerHTML = solRwaRes.assets
       .map((a) => {
         const chg = Number(a.price_change_percentage_24h || 0);
-        const mintLabel = a.mint ? `<code>${esc(a.mint.slice(0, 6))}...${esc(a.mint.slice(-4))}</code>` : '<span class="muted">Cross-chain ID</span>';
+        const validMint = typeof a.mint === 'string' && base58Re.test(a.mint);
+        const mintLabel = validMint
+          ? `<code>${esc(a.mint.slice(0, 6))}...${esc(a.mint.slice(-4))}</code>`
+          : '<span class="muted">Cross-chain ID</span>';
+        const rowAttr = validMint ? `class="clickable" data-mint="${esc(a.mint)}"` : '';
         return `
-          <tr>
+          <tr ${rowAttr}>
             <td><strong>${esc(a.symbol)}</strong> <span class="muted">${esc(a.name)}</span></td>
             <td><span class="pill">${esc(a.category)}</span></td>
             <td>${mintLabel}</td>
@@ -291,16 +307,46 @@ async function loadRwaMarkets() {
         `;
       })
       .join('');
+
+    for (const tr of solTbody.querySelectorAll('tr.clickable[data-mint]')) {
+      tr.addEventListener('click', async () => {
+        const asset = solRwaRes.assets.find((x) => x.mint === tr.dataset.mint);
+        if (!asset) return;
+        activateView('view-spread');
+        el('spread-banner').innerHTML = `Querying multi-size Jupiter slippage curve for <strong>${esc(asset.symbol)}</strong> (${esc(asset.name)})...`;
+        const qs = new URLSearchParams({
+          mint: asset.mint,
+          cgPrice: String(Number.isFinite(Number(asset.current_price)) && Number(asset.current_price) > 0 ? Number(asset.current_price) : 0),
+          decimals: String(asset.decimals ?? 6),
+        });
+        const curveRes = await fetch(`/api/spread/curve?${qs.toString()}`)
+          .then((r) => r.json())
+          .catch(() => ({ ok: false, error: 'Failed to query slippage curve' }));
+        renderSlippageCurve(curveRes);
+        if (curveRes?.ok && curveRes.curve) {
+          const tier100 = (curveRes.curve.tiers || []).find((t) => t.valid);
+          el('spread-banner').innerHTML = `
+            <div><strong>${esc(asset.symbol)} — ${esc(asset.name)}</strong> (${esc(asset.category)})</div>
+            <div>CoinGecko Spot: <strong>${fmtPrice(curveRes.curve.coinGeckoPriceUsd)}</strong> | ${
+              tier100
+                ? `$${tier100.usdNotional} Eff. Price: <strong>${fmtPrice(tier100.effectivePriceUsd)}</strong> | Spread: <strong>${tier100.spreadBps} bps</strong>`
+                : 'Jupiter quote unavailable'
+            } | Grade: <strong>${esc(curveRes.curve.liquidityGrade)}</strong></div>
+            <div class="muted">Route: ${esc((tier100?.routeLabels || []).join(' → ') || 'Direct')}</div>
+          `;
+        } else {
+          el('spread-banner').innerHTML = `
+            <div><strong>${esc(asset.symbol)} — ${esc(asset.name)}</strong></div>
+            <div class="neg">${esc(curveRes?.error || 'Slippage curve unavailable')}</div>
+          `;
+        }
+      });
+    }
   }
 }
 
 for (const btn of document.querySelectorAll('.nav-btn')) {
-  btn.addEventListener('click', () => {
-    for (const b of document.querySelectorAll('.nav-btn')) b.classList.remove('active');
-    for (const v of document.querySelectorAll('.view')) v.classList.remove('active');
-    btn.classList.add('active');
-    el(btn.dataset.view).classList.add('active');
-  });
+  btn.addEventListener('click', () => activateView(btn.dataset.view));
 }
 
 el('sim-form').addEventListener('submit', (e) => {

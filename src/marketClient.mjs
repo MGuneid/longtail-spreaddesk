@@ -3,6 +3,7 @@ import path from 'node:path';
 
 export const USDC_MINT = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v';
 export const SOL_MINT = 'So11111111111111111111111111111111111111112';
+export const BASE58_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 
 export const SOLANA_NATIVE_BASKET = [
   { id: 'jito-staked-sol', symbol: 'JITOSOL', name: 'Jito Staked SOL', category: 'Solana LST', mint: 'J1toso1uCk3RLmjorhTtrVwY9HJ7X8V9yYac6Y7kGCPn', decimals: 9 },
@@ -40,8 +41,30 @@ export class SpreadMarketClient {
     this.baseUrl = this.tier === 'pro' ? 'https://pro-api.coingecko.com/api/v3' : 'https://api.coingecko.com/api/v3';
     this.authHeader = this.tier === 'pro' ? 'x-cg-pro-api-key' : 'x-cg-demo-api-key';
     this.cacheTtlMs = options.cacheTtlMs ?? 60_000;
+    const cap = Number(options.maxCacheEntries ?? 500);
+    this.maxCacheEntries = Number.isFinite(cap) && cap >= 1 ? Math.trunc(cap) : 500;
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch;
     this.cache = new Map();
+  }
+
+  _setCache(key, entry, now = Date.now()) {
+    if (this.cache.has(key)) {
+      this.cache.delete(key);
+    }
+    if (this.cache.size >= this.maxCacheEntries) {
+      for (const k of [...this.cache.keys()]) {
+        const v = this.cache.get(k);
+        if (v && v.expiresAt <= now) {
+          this.cache.delete(k);
+        }
+      }
+      while (this.cache.size >= this.maxCacheEntries) {
+        const oldestKey = this.cache.keys().next().value;
+        if (oldestKey === undefined) break;
+        this.cache.delete(oldestKey);
+      }
+    }
+    this.cache.set(key, entry);
   }
 
   statusSummary() {
@@ -56,8 +79,13 @@ export class SpreadMarketClient {
     const url = `${this.baseUrl}${endpointPath}`;
     const now = Date.now();
     const hit = this.cache.get(url);
-    if (hit && hit.expiresAt > now) {
-      return { ...hit.value, cached: true };
+    if (hit) {
+      if (hit.expiresAt > now) {
+        this.cache.delete(url);
+        this.cache.set(url, hit);
+        return { ...hit.value, cached: true };
+      }
+      this.cache.delete(url);
     }
 
     const headers = { Accept: 'application/json', 'User-Agent': 'LongTailSpreadDesk/1.0' };
@@ -81,7 +109,7 @@ export class SpreadMarketClient {
             fetchedAtUtc: new Date().toISOString(),
             data,
           };
-          this.cache.set(url, { expiresAt: now + this.cacheTtlMs, value: result });
+          this._setCache(url, { expiresAt: Date.now() + this.cacheTtlMs, value: result });
           return { ...result, cached: false };
         }
         lastError = `HTTP ${res.status}: ${(await res.text()).slice(0, 160)}`;
@@ -131,30 +159,34 @@ export class SpreadMarketClient {
       if (item?.id) incMap.set(item.id, item.attributes || {});
     }
 
-    const pools = (res.data?.data || []).map((p) => {
-      const a = p.attributes || {};
-      const rel = p.relationships || {};
-      const baseId = rel.base_token?.data?.id || '';
-      const quoteId = rel.quote_token?.data?.id || '';
-      const dexId = rel.dex?.data?.id || '';
-      const baseAttr = incMap.get(baseId) || {};
-      const quoteAttr = incMap.get(quoteId) || {};
-      const dexAttr = incMap.get(dexId) || {};
+    const pools = (res.data?.data || [])
+      .map((p) => {
+        const a = p.attributes || {};
+        const rel = p.relationships || {};
+        const baseId = rel.base_token?.data?.id || '';
+        const quoteId = rel.quote_token?.data?.id || '';
+        const dexId = rel.dex?.data?.id || '';
+        const baseAttr = incMap.get(baseId) || {};
+        const quoteAttr = incMap.get(quoteId) || {};
+        const dexAttr = incMap.get(dexId) || {};
 
-      const strip = (s) => (s.includes('_') ? s.split('_').slice(1).join('_') : s);
-      return {
-        poolAddress: a.address || strip(p.id || ''),
-        name: a.name || `${baseAttr.symbol || 'TOKEN'} / ${quoteAttr.symbol || 'SOL'}`,
-        dex: dexAttr.name || dexId || 'unknown',
-        baseMint: baseAttr.address || strip(baseId),
-        baseSymbol: baseAttr.symbol || (a.name ? a.name.split('/')[0].trim() : 'TOKEN'),
-        coingeckoCoinId: baseAttr.coingecko_coin_id || null,
-        priceUsd: Number(a.base_token_price_usd || 0),
-        reserveUsd: Number(a.reserve_in_usd || 0),
-        volume24hUsd: Number(a.volume_usd?.h24 || 0),
-        priceChange24hPct: Number(a.price_change_percentage?.h24 || 0),
-      };
-    });
+        const strip = (s) => (s.includes('_') ? s.split('_').slice(1).join('_') : s);
+        const poolAddress = String(a.address || strip(p.id || '')).trim();
+        const baseMint = String(baseAttr.address || strip(baseId)).trim();
+        return {
+          poolAddress,
+          name: a.name || `${baseAttr.symbol || 'TOKEN'} / ${quoteAttr.symbol || 'SOL'}`,
+          dex: dexAttr.name || dexId || 'unknown',
+          baseMint,
+          baseSymbol: baseAttr.symbol || (a.name ? a.name.split('/')[0].trim() : 'TOKEN'),
+          coingeckoCoinId: baseAttr.coingecko_coin_id || null,
+          priceUsd: Number(a.base_token_price_usd || 0),
+          reserveUsd: Number(a.reserve_in_usd || 0),
+          volume24hUsd: Number(a.volume_usd?.h24 || 0),
+          priceChange24hPct: Number(a.price_change_percentage?.h24 || 0),
+        };
+      })
+      .filter((p) => BASE58_RE.test(p.poolAddress) && BASE58_RE.test(p.baseMint));
 
     return {
       ok: true,
@@ -176,10 +208,22 @@ export class SpreadMarketClient {
   }
 
   async getJupiterQuoteUsdcToMint(outputMint, usdNotional = 100) {
-    const usdcRaw = Math.max(1_000_000, Math.round(Number(usdNotional) * 1_000_000));
+    const cleanMint = String(outputMint || '').trim();
+    if (!BASE58_RE.test(cleanMint)) {
+      return { ok: false, status: 400, error: 'Valid Solana token mint is required' };
+    }
+    const notionalNum = Number(usdNotional);
+    if (!Number.isFinite(notionalNum) || notionalNum < 1 || notionalNum > 1_000_000) {
+      return {
+        ok: false,
+        status: 400,
+        error: 'usdNotional must be a finite number between 1 and 1,000,000',
+      };
+    }
+    const usdcRaw = Math.round(notionalNum * 1_000_000);
     const qs = new URLSearchParams({
       inputMint: USDC_MINT,
-      outputMint,
+      outputMint: cleanMint,
       amount: String(usdcRaw),
       slippageBps: '50',
     });

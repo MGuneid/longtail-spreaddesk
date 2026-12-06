@@ -1,14 +1,16 @@
 import http from 'node:http';
 import fs from 'node:fs';
+import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { SpreadMarketClient, USDC_MINT } from './marketClient.mjs';
+import { BASE58_RE, SpreadMarketClient, USDC_MINT } from './marketClient.mjs';
 import { computeExecutionSpread, computeSlippageCurve, simulatePaperDca } from './simulator.mjs';
 import { compareStrategies, runStrategyBacktest } from './backtester.mjs';
 import { createRateLimiter } from './rateLimit.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.resolve(__dirname, '../public');
+const PUBLIC_REAL = fs.realpathSync(PUBLIC_DIR);
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -16,6 +18,12 @@ const MIME_TYPES = {
   '.css': 'text/css; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
 };
+
+function makeHttpError(status, message) {
+  const err = new Error(message);
+  err.status = status;
+  return err;
+}
 
 function sendJson(res, status, payload, extraHeaders = {}) {
   res.writeHead(status, {
@@ -26,27 +34,96 @@ function sendJson(res, status, payload, extraHeaders = {}) {
   res.end(JSON.stringify(payload));
 }
 
+function getClientIp(req) {
+  const raw = String(req.socket?.remoteAddress || '').trim();
+  const normalized = raw.startsWith('::ffff:') ? raw.slice(7) : raw;
+  return net.isIP(normalized) ? normalized : 'unknown';
+}
+
+function isAllowedOrigin(originHeader) {
+  if (originHeader === undefined) return true;
+  const val = Array.isArray(originHeader) ? originHeader[0] : String(originHeader);
+  try {
+    const parsed = new URL(val);
+    if (parsed.protocol !== 'http:') return false;
+    return parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost';
+  } catch {
+    return false;
+  }
+}
+
+function queryParam(url, key) {
+  return url.searchParams.has(key) ? url.searchParams.get(key) : undefined;
+}
+
+function parseNumParam(raw, fallback, { min = -Infinity, max = Infinity, integer = false, name = 'parameter' } = {}) {
+  if (raw === undefined) return { ok: true, value: fallback };
+  if (raw === null || typeof raw === 'boolean' || (typeof raw === 'string' && raw.trim() === '')) {
+    return { ok: false, error: `${name} must be a finite number` };
+  }
+  const num = Number(raw);
+  if (!Number.isFinite(num) || num < min || num > max || (integer && !Number.isInteger(num))) {
+    const bounds =
+      min !== -Infinity && max !== Infinity
+        ? ` between ${min} and ${max}`
+        : min !== -Infinity
+          ? ` >= ${min}`
+          : '';
+    return { ok: false, error: `${name} must be a finite${integer ? ' integer' : ''} number${bounds}` };
+  }
+  return { ok: true, value: num };
+}
+
 async function readJsonBody(req) {
   const chunks = [];
   let len = 0;
   for await (const c of req) {
     len += c.length;
-    if (len > 64 * 1024) throw new Error('Body too large');
+    if (len > 64 * 1024) throw makeHttpError(413, 'Request body too large');
     chunks.push(c);
   }
-  const s = Buffer.concat(chunks).toString('utf8').trim();
-  return s ? JSON.parse(s) : {};
+  const buf = Buffer.concat(chunks);
+  let s;
+  try {
+    s = new TextDecoder('utf-8', { fatal: true }).decode(buf).trim();
+  } catch {
+    throw makeHttpError(400, 'Invalid UTF-8 in request body');
+  }
+  if (!s) return {};
+  try {
+    return JSON.parse(s);
+  } catch {
+    throw makeHttpError(400, 'Invalid JSON in request body');
+  }
 }
 
 function serveStatic(reqPath, res) {
-  const safePath = reqPath === '/' ? 'index.html' : reqPath.replace(/^\/+/, '');
-  const resolved = path.resolve(PUBLIC_DIR, safePath);
-  if (!resolved.startsWith(PUBLIC_DIR) || !fs.existsSync(resolved) || fs.statSync(resolved).isDirectory()) {
+  let decoded;
+  try {
+    decoded = decodeURIComponent(reqPath);
+  } catch {
+    return sendJson(res, 400, { ok: false, error: 'Invalid request path' });
+  }
+  if (decoded.includes('\0')) {
+    return sendJson(res, 400, { ok: false, error: 'Invalid request path' });
+  }
+  const safePath = decoded === '/' ? 'index.html' : decoded.replace(/^\/+/, '');
+  const candidate = path.resolve(PUBLIC_REAL, safePath);
+  if (!candidate.startsWith(PUBLIC_REAL + path.sep)) {
     return sendJson(res, 404, { ok: false, error: 'Not found' });
   }
-  const ext = path.extname(resolved).toLowerCase();
+  let realFile;
+  try {
+    realFile = fs.realpathSync(candidate);
+  } catch {
+    return sendJson(res, 404, { ok: false, error: 'Not found' });
+  }
+  if (!realFile.startsWith(PUBLIC_REAL + path.sep) || fs.statSync(realFile).isDirectory()) {
+    return sendJson(res, 404, { ok: false, error: 'Not found' });
+  }
+  const ext = path.extname(realFile).toLowerCase();
   res.writeHead(200, { 'Content-Type': MIME_TYPES[ext] || 'application/octet-stream' });
-  fs.createReadStream(resolved).pipe(res);
+  fs.createReadStream(realFile).pipe(res);
 }
 
 export function createSpreadDeskServer(options = {}) {
@@ -58,11 +135,19 @@ export function createSpreadDeskServer(options = {}) {
 
   return http.createServer(async (req, res) => {
     try {
-      const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
+      let url;
+      try {
+        url = new URL(req.url || '/', 'http://127.0.0.1');
+      } catch {
+        return sendJson(res, 400, { ok: false, error: 'Invalid request URL' });
+      }
       const p = url.pathname;
 
       if (p.startsWith('/api/')) {
-        const ip = req.socket?.remoteAddress || '127.0.0.1';
+        if (!isAllowedOrigin(req.headers.origin)) {
+          return sendJson(res, 403, { ok: false, error: 'Cross-origin request rejected' });
+        }
+        const ip = getClientIp(req);
         const rl = checkLimit(ip);
         const rlHeaders = {
           'X-RateLimit-Limit': String(rl.limit),
@@ -102,18 +187,25 @@ export function createSpreadDeskServer(options = {}) {
       }
 
       if (req.method === 'GET' && p === '/api/markets/solana-pools') {
-        const page = Number(url.searchParams.get('page') || 1);
-        const data = await client.getSolanaPools(page);
+        const pageParsed = parseNumParam(queryParam(url, 'page'), 1, { min: 1, max: 100, integer: true, name: 'page' });
+        if (!pageParsed.ok) return sendJson(res, 400, pageParsed);
+        const data = await client.getSolanaPools(pageParsed.value);
         return sendJson(res, data.ok ? 200 : data.status || 502, data);
       }
 
       if (req.method === 'GET' && p === '/api/spread/quote') {
         const mint = (url.searchParams.get('mint') || '').trim();
-        const usdNotional = Number(url.searchParams.get('usd') || 100);
-        let cgPrice = Number(url.searchParams.get('cgPrice') || 0);
-        if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(mint)) {
+        if (!BASE58_RE.test(mint)) {
           return sendJson(res, 400, { ok: false, error: 'Valid Solana token mint is required' });
         }
+        const usdParsed = parseNumParam(queryParam(url, 'usd'), 100, { min: 1, max: 1_000_000, name: 'usd' });
+        if (!usdParsed.ok) return sendJson(res, 400, usdParsed);
+        const cgParsed = parseNumParam(queryParam(url, 'cgPrice'), 0, { min: 0, name: 'cgPrice' });
+        if (!cgParsed.ok) return sendJson(res, 400, cgParsed);
+
+        const usdNotional = usdParsed.value;
+        let cgPrice = cgParsed.value;
+
         if (mint === USDC_MINT) {
           return sendJson(res, 200, {
             ok: true,
@@ -160,11 +252,16 @@ export function createSpreadDeskServer(options = {}) {
 
       if (req.method === 'GET' && p === '/api/spread/curve') {
         const mint = (url.searchParams.get('mint') || '').trim();
-        let cgPrice = Number(url.searchParams.get('cgPrice') || url.searchParams.get('priceUsd') || 0);
-        const decimalsParam = url.searchParams.get('decimals');
-        if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(mint)) {
+        if (!BASE58_RE.test(mint)) {
           return sendJson(res, 400, { ok: false, error: 'Valid Solana token mint is required' });
         }
+        const rawCg = url.searchParams.has('cgPrice') ? queryParam(url, 'cgPrice') : queryParam(url, 'priceUsd');
+        const cgParsed = parseNumParam(rawCg, 0, { min: 0, name: 'cgPrice' });
+        if (!cgParsed.ok) return sendJson(res, 400, cgParsed);
+        const decParsed = parseNumParam(queryParam(url, 'decimals'), null, { min: 0, max: 18, integer: true, name: 'decimals' });
+        if (!decParsed.ok) return sendJson(res, 400, decParsed);
+
+        let cgPrice = cgParsed.value;
         if (mint === USDC_MINT) {
           const tiers = [100, 1000, 5000, 25000].map((usdNotional) => ({
             usdNotional,
@@ -190,7 +287,7 @@ export function createSpreadDeskServer(options = {}) {
           client.getJupiterSlippageCurve(mint, [100, 1000, 5000, 25000]),
         ]);
         const attr = tokRes.ok ? tokRes.data?.data?.attributes || {} : {};
-        const decimals = decimalsParam != null ? Number(decimalsParam) : attr.decimals != null ? Number(attr.decimals) : 6;
+        const decimals = decParsed.value !== null ? decParsed.value : attr.decimals != null ? Number(attr.decimals) : 6;
         if (cgPrice <= 0 && attr.price_usd) cgPrice = Number(attr.price_usd);
 
         const curve = computeSlippageCurve({ coinGeckoPriceUsd: cgPrice, tokenDecimals: decimals, quotes: jupCurve.quotes });
@@ -199,25 +296,53 @@ export function createSpreadDeskServer(options = {}) {
 
       if (req.method === 'GET' && p === '/api/backtest/strategy') {
         const pool = (url.searchParams.get('pool') || '').trim();
-        if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(pool)) {
+        if (!BASE58_RE.test(pool)) {
           return sendJson(res, 400, { ok: false, error: 'Valid Solana pool address is required' });
         }
         const strategy = String(url.searchParams.get('strategy') || 'all');
-        const budgetUsd = Number(url.searchParams.get('budget') || 1000);
-        const feeBps = Number(url.searchParams.get('feeBps') || 10);
-        const slippageBps = Number(url.searchParams.get('slippageBps') || 15);
-        const timeframe = String(url.searchParams.get('timeframe') || 'hour');
-        const limit = Number(url.searchParams.get('limit') || 48);
+        const validStrategies = ['all', 'dca_baseline', 'mean_reversion_zscore', 'ema_crossover'];
+        if (!validStrategies.includes(strategy)) {
+          return sendJson(res, 400, {
+            ok: false,
+            error: `Unsupported strategy ${strategy}. Expected one of: ${validStrategies.join(', ')}`,
+          });
+        }
 
-        const ohlcvRes = await client.getPoolOhlcv(pool, timeframe, limit);
+        const budgetParsed = parseNumParam(queryParam(url, 'budget'), 1000, { min: 10, name: 'budget' });
+        if (!budgetParsed.ok) return sendJson(res, 400, budgetParsed);
+        const feeParsed = parseNumParam(queryParam(url, 'feeBps'), 10, { min: 0, max: 2500, name: 'feeBps' });
+        if (!feeParsed.ok) return sendJson(res, 400, feeParsed);
+        const slipParsed = parseNumParam(queryParam(url, 'slippageBps'), 15, { min: 0, max: 2500, name: 'slippageBps' });
+        if (!slipParsed.ok) return sendJson(res, 400, slipParsed);
+        const tranchesParsed = parseNumParam(queryParam(url, 'tranches'), 8, { min: 2, max: 200, name: 'tranches' });
+        if (!tranchesParsed.ok) return sendJson(res, 400, tranchesParsed);
+        const limitParsed = parseNumParam(queryParam(url, 'limit'), 48, { min: 2, max: 168, integer: true, name: 'limit' });
+        if (!limitParsed.ok) return sendJson(res, 400, limitParsed);
+
+        const timeframe = String(url.searchParams.get('timeframe') || 'hour');
+        const ohlcvRes = await client.getPoolOhlcv(pool, timeframe, limitParsed.value);
         if (!ohlcvRes.ok) {
           return sendJson(res, ohlcvRes.status || 502, { ok: false, error: ohlcvRes.error });
         }
         const ohlcvList = ohlcvRes.data?.data?.attributes?.ohlcv_list || [];
+        const params = { tranches: tranchesParsed.value };
         const result =
           strategy === 'all'
-            ? compareStrategies({ ohlcvList, budgetUsd, feeBps, slippageBps })
-            : runStrategyBacktest({ ohlcvList, strategy, budgetUsd, feeBps, slippageBps });
+            ? compareStrategies({
+                ohlcvList,
+                budgetUsd: budgetParsed.value,
+                feeBps: feeParsed.value,
+                slippageBps: slipParsed.value,
+                params,
+              })
+            : runStrategyBacktest({
+                ohlcvList,
+                strategy,
+                budgetUsd: budgetParsed.value,
+                feeBps: feeParsed.value,
+                slippageBps: slipParsed.value,
+                params,
+              });
 
         return sendJson(res, result.ok ? 200 : 400, {
           ...result,
@@ -230,22 +355,32 @@ export function createSpreadDeskServer(options = {}) {
 
       if ((req.method === 'GET' || req.method === 'POST') && p === '/api/simulate/dca') {
         const params = req.method === 'POST' ? await readJsonBody(req) : Object.fromEntries(url.searchParams);
+        if (!params || typeof params !== 'object' || Array.isArray(params)) {
+          return sendJson(res, 400, { ok: false, error: 'Request body must be a JSON object' });
+        }
         const pool = String(params.pool || '').trim();
-        if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(pool)) {
+        if (!BASE58_RE.test(pool)) {
           return sendJson(res, 400, { ok: false, error: 'Valid Solana pool address is required' });
         }
-        const budgetUsd = Number(params.budget || 1000);
-        const tranches = Number(params.tranches || 8);
-        const timeframe = String(params.timeframe || 'hour');
-        const limit = Number(params.limit || 48);
+        const budgetParsed = parseNumParam(params.budget, 1000, { min: 10, name: 'budget' });
+        if (!budgetParsed.ok) return sendJson(res, 400, budgetParsed);
+        const tranchesParsed = parseNumParam(params.tranches, 8, { min: 2, max: 200, name: 'tranches' });
+        if (!tranchesParsed.ok) return sendJson(res, 400, tranchesParsed);
+        const limitParsed = parseNumParam(params.limit, 48, { min: 2, max: 168, integer: true, name: 'limit' });
+        if (!limitParsed.ok) return sendJson(res, 400, limitParsed);
 
-        const ohlcvRes = await client.getPoolOhlcv(pool, timeframe, limit);
+        const timeframe = String(params.timeframe || 'hour');
+        const ohlcvRes = await client.getPoolOhlcv(pool, timeframe, limitParsed.value);
         if (!ohlcvRes.ok) {
           return sendJson(res, ohlcvRes.status || 502, { ok: false, error: ohlcvRes.error });
         }
 
         const ohlcvList = ohlcvRes.data?.data?.attributes?.ohlcv_list || [];
-        const sim = simulatePaperDca({ ohlcvList, budgetUsd, tranches });
+        const sim = simulatePaperDca({
+          ohlcvList,
+          budgetUsd: budgetParsed.value,
+          tranches: tranchesParsed.value,
+        });
         return sendJson(res, sim.ok ? 200 : 400, {
           ...sim,
           poolAddress: pool,
@@ -260,7 +395,8 @@ export function createSpreadDeskServer(options = {}) {
       }
       return sendJson(res, 405, { ok: false, error: 'Method not allowed' });
     } catch (err) {
-      return sendJson(res, 500, { ok: false, error: err?.message || 'Internal error' });
+      const status = Number.isInteger(err?.status) && err.status >= 400 && err.status < 600 ? err.status : 500;
+      return sendJson(res, status, { ok: false, error: err?.message || 'Internal error' });
     }
   });
 }

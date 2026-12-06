@@ -134,9 +134,28 @@ export function runStrategyBacktest({
     return { ok: false, error: `Unsupported strategy ${strategy}. Expected one of: ${validStrategies.join(', ')}` };
   }
 
-  const budget = Math.max(10, Number(budgetUsd) || 1000);
-  const fee = Math.max(0, Number(feeBps ?? 10));
-  const slip = Math.max(0, Number(slippageBps ?? 15));
+  const parseFiniteNum = (val) => {
+    if (val === null || typeof val === 'boolean' || (typeof val === 'string' && val.trim() === '')) return NaN;
+    return Number(val);
+  };
+
+  const budget = parseFiniteNum(budgetUsd);
+  if (!Number.isFinite(budget) || budget < 10) {
+    return { ok: false, error: 'budgetUsd must be a finite number >= 10' };
+  }
+  const fee = parseFiniteNum(feeBps);
+  if (!Number.isFinite(fee) || fee < 0 || fee > 2500) {
+    return { ok: false, error: 'feeBps must be a finite number between 0 and 2500' };
+  }
+  const slip = parseFiniteNum(slippageBps);
+  if (!Number.isFinite(slip) || slip < 0 || slip > 2500) {
+    return { ok: false, error: 'slippageBps must be a finite number between 0 and 2500' };
+  }
+  const rawTranches = params?.tranches === undefined ? 8 : params.tranches;
+  const tranchesNum = parseFiniteNum(rawTranches);
+  if (!Number.isFinite(tranchesNum) || tranchesNum < 2 || tranchesNum > 200) {
+    return { ok: false, error: 'params.tranches must be a finite number between 2 and 200' };
+  }
   const costRate = Math.min(0.25, (fee + slip) / 10_000);
 
   let cash = budget;
@@ -147,7 +166,7 @@ export function runStrategyBacktest({
   const equityCurve = [];
 
   if (strategy === 'dca_baseline') {
-    const nTranches = Math.max(2, Math.min(candles.length, Math.round(Number(params.tranches ?? 8))));
+    const nTranches = Math.max(2, Math.min(candles.length, Math.round(tranchesNum)));
     const sliceIndices = new Set();
     for (let i = 0; i < nTranches; i += 1) {
       sliceIndices.add(Math.floor((i * (candles.length - 1)) / (nTranches - 1)));

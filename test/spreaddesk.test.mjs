@@ -5,6 +5,9 @@ import { SpreadMarketClient, SOLANA_NATIVE_BASKET } from '../src/marketClient.mj
 import { computeExecutionSpread, computeSlippageCurve, simulatePaperDca } from '../src/simulator.mjs';
 import { compareStrategies, runStrategyBacktest } from '../src/backtester.mjs';
 import { createSpreadDeskServer } from '../src/server.mjs';
+import { createRateLimiter } from '../src/rateLimit.mjs';
+import fs from 'node:fs';
+import path from 'node:path';
 
 test('computeExecutionSpread computes bps premium and discount accurately', () => {
   // 100 USDC buys 49 tokens (6 decimals) -> effective $2.0408 vs $2.00 spot -> ~+204 bps premium
@@ -336,4 +339,238 @@ test('USDC_MINT shortcut on /api/spread/curve returns DEEP 0 bps across all four
   } finally {
     server.close();
   }
+});
+
+test('computeSlippageCurve caps liquidityGrade to THIN/ILLIQUID when $5,000 tier is missing', () => {
+  const missing5k = computeSlippageCurve({
+    coinGeckoPriceUsd: 2.0,
+    tokenDecimals: 6,
+    quotes: [
+      { ok: true, usdNotional: 100, outAmountRaw: String(Math.round((100 / 2.001) * 1e6)), routeLabels: ['Orca'] },
+      { ok: true, usdNotional: 1000, outAmountRaw: String(Math.round((1000 / 2.002) * 1e6)), routeLabels: ['Orca'] },
+      { ok: false, usdNotional: 5000, error: 'Insufficient liquidity at $5k' },
+      { ok: false, usdNotional: 25000, error: 'Insufficient liquidity at $25k' },
+    ],
+  });
+  assert.equal(missing5k.valid, true);
+  assert.equal(missing5k.liquidityGrade, 'THIN');
+  assert.notEqual(missing5k.liquidityGrade, 'DEEP');
+  assert.notEqual(missing5k.liquidityGrade, 'MODERATE');
+
+  const missing5kBadSpread = computeSlippageCurve({
+    coinGeckoPriceUsd: 2.0,
+    tokenDecimals: 6,
+    quotes: [
+      { ok: true, usdNotional: 100, outAmountRaw: String(Math.round((100 / 2.5) * 1e6)), routeLabels: ['Pool'] },
+      { ok: true, usdNotional: 1000, outAmountRaw: String(Math.round((1000 / 2.6) * 1e6)), routeLabels: ['Pool'] },
+      { ok: false, usdNotional: 5000, error: 'No route' },
+    ],
+  });
+  assert.equal(missing5kBadSpread.liquidityGrade, 'ILLIQUID');
+});
+
+test('Backtester validates finite params and passes tranches to dca_baseline', () => {
+  const ohlcv = makeSyntheticCandles([10, 9, 8, 7, 6, 8, 10, 12, 11, 13, 12, 14]);
+  assert.equal(runStrategyBacktest({ ohlcvList: ohlcv, budgetUsd: NaN }).ok, false);
+  assert.equal(runStrategyBacktest({ ohlcvList: ohlcv, feeBps: Infinity }).ok, false);
+  assert.equal(runStrategyBacktest({ ohlcvList: ohlcv, slippageBps: -1 }).ok, false);
+  assert.equal(runStrategyBacktest({ ohlcvList: ohlcv, params: { tranches: NaN } }).ok, false);
+  assert.equal(compareStrategies({ ohlcvList: ohlcv, params: { tranches: 1 } }).ok, false);
+
+  const cmp2 = compareStrategies({ ohlcvList: ohlcv, budgetUsd: 1000, params: { tranches: 2 } });
+  const cmp10 = compareStrategies({ ohlcvList: ohlcv, budgetUsd: 1000, params: { tranches: 10 } });
+  assert.equal(cmp2.ok, true);
+  assert.equal(cmp10.ok, true);
+  assert.equal(cmp2.strategies.dca_baseline.tradeCount, 2);
+  assert.equal(cmp10.strategies.dca_baseline.tradeCount, 10);
+  assert.notEqual(cmp2.strategies.dca_baseline.finalUsd, cmp10.strategies.dca_baseline.finalUsd);
+});
+
+test('Server endpoints handle /api/spread/quote, /api/markets/rwa, /api/markets/solana-pools, POST /api/simulate/dca, and tranches forwarding', async () => {
+  const poolValid = 'Poo1Desk11111111111111111111111111111111111';
+  const mintValid = 'MintDesk11111111111111111111111111111111111';
+  const candles = makeSyntheticCandles([10, 8, 6, 9, 11, 10, 12, 13, 11, 14, 15, 16]);
+  const fakeFetch = async (url) => {
+    const s = String(url);
+    if (s.includes('trending_pools')) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          data: [
+            {
+              id: `solana_${poolValid}`,
+              attributes: {
+                address: poolValid,
+                name: 'DESK / SOL',
+                base_token_price_usd: '2.0',
+                reserve_in_usd: '250000',
+                volume_usd: { h24: '90000' },
+                price_change_percentage: { h24: '4.5' },
+              },
+              relationships: {
+                dex: { data: { id: 'orca' } },
+                base_token: { data: { id: `solana_${mintValid}` } },
+                quote_token: { data: { id: 'solana_So11111111111111111111111111111111111111112' } },
+              },
+            },
+            {
+              id: 'solana_bad-id',
+              attributes: { address: 'bad-pool-id', name: 'BAD / SOL' },
+              relationships: { base_token: { data: { id: 'solana_bad-mint' } } },
+            },
+          ],
+          included: [{ id: 'orca', attributes: { name: 'Orca' } }],
+        }),
+      };
+    }
+    if (s.includes('tokenized-stock')) {
+      return { ok: true, status: 200, json: async () => [{ id: 'tsla', symbol: 'tslax', name: 'Tesla xStock', current_price: 250 }] };
+    }
+    if (s.includes('real-world-assets-rwa')) {
+      return { ok: true, status: 200, json: async () => [{ id: 'usdy', symbol: 'usdy', name: 'Ondo USDY', current_price: 1.07 }] };
+    }
+    if (s.includes('/search/trending')) {
+      return { ok: true, status: 200, json: async () => ({ rwas: [], coins: [] }) };
+    }
+    if (s.includes('solana-ecosystem')) {
+      return { ok: true, status: 200, json: async () => [{ id: 'sol', symbol: 'sol', name: 'Solana', current_price: 190 }] };
+    }
+    if (s.includes(`/tokens/${mintValid}`)) {
+      return { ok: true, status: 200, json: async () => ({ data: { attributes: { symbol: 'DESK', decimals: 6, price_usd: '2.0' } } }) };
+    }
+    if (s.includes('lite-api.jup.ag')) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ outAmount: '49000000', priceImpactPct: '0.002', routePlan: [{ swapInfo: { label: 'Orca' } }] }),
+      };
+    }
+    if (s.includes('/ohlcv/')) {
+      return { ok: true, status: 200, json: async () => ({ data: { attributes: { ohlcv_list: candles } } }) };
+    }
+    return { ok: false, status: 404, text: async () => 'not found' };
+  };
+
+  const client = new SpreadMarketClient({ fetchImpl: fakeFetch, apiKey: 'unit-test-key' });
+  const server = createSpreadDeskServer({ client });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  try {
+    const base = `http://127.0.0.1:${server.address().port}`;
+
+    const pools = await (await fetch(`${base}/api/markets/solana-pools`)).json();
+    assert.equal(pools.ok, true);
+    assert.equal(pools.pools.length, 1, 'Invalid non-base58 pool should be filtered out');
+    assert.equal(pools.pools[0].poolAddress, poolValid);
+
+    const rwa = await (await fetch(`${base}/api/markets/rwa`)).json();
+    assert.equal(rwa.ok, true);
+    assert.equal(rwa.tokenizedStocks.length, 1);
+    assert.equal(rwa.rwaMarkets.length, 1);
+
+    const quote = await (await fetch(`${base}/api/spread/quote?mint=${mintValid}&cgPrice=2.0&usd=100`)).json();
+    assert.equal(quote.ok, true);
+    assert.equal(quote.spread.valid, true);
+    assert.equal(quote.spread.spreadBps, 204);
+
+    const bt2 = await (await fetch(`${base}/api/backtest/strategy?pool=${poolValid}&strategy=all&tranches=2`)).json();
+    const bt9 = await (await fetch(`${base}/api/backtest/strategy?pool=${poolValid}&strategy=all&tranches=9`)).json();
+    assert.equal(bt2.strategies.dca_baseline.tradeCount, 2);
+    assert.equal(bt9.strategies.dca_baseline.tradeCount, 9);
+
+    const simPost = await fetch(`${base}/api/simulate/dca`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pool: poolValid, budget: 1200, tranches: 4, limit: 12 }),
+    });
+    assert.equal(simPost.status, 200);
+    const simJson = await simPost.json();
+    assert.equal(simJson.ok, true);
+    assert.equal(simJson.budgetUsd, 1200);
+    assert.equal(simJson.tranchesExecuted, 4);
+  } finally {
+    server.close();
+  }
+});
+
+test('Server rejects NaN query params (400), invalid strategy (400), malformed JSON (400), oversized body (413), and enforces Map caps', async () => {
+  const validAddr = 'Poo1BadQ11111111111111111111111111111111111';
+  const client = new SpreadMarketClient({ fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({}) }), apiKey: 'unit-test-key' });
+  const server = createSpreadDeskServer({ client });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  try {
+    const base = `http://127.0.0.1:${server.address().port}`;
+    const badUrls = [
+      `/api/markets/solana-pools?page=NaN`,
+      `/api/spread/quote?mint=${validAddr}&usd=NaN`,
+      `/api/spread/quote?mint=${validAddr}&cgPrice=abc`,
+      `/api/spread/curve?mint=${validAddr}&cgPrice=Infinity`,
+      `/api/spread/curve?mint=${validAddr}&decimals=NaN`,
+      `/api/backtest/strategy?pool=${validAddr}&budget=NaN`,
+      `/api/backtest/strategy?pool=${validAddr}&feeBps=NaN`,
+      `/api/backtest/strategy?pool=${validAddr}&slippageBps=NaN`,
+      `/api/backtest/strategy?pool=${validAddr}&tranches=NaN`,
+      `/api/backtest/strategy?pool=${validAddr}&limit=abc`,
+      `/api/backtest/strategy?pool=${validAddr}&strategy=does_not_exist`,
+      `/api/simulate/dca?pool=${validAddr}&budget=NaN`,
+    ];
+    for (const u of badUrls) {
+      const r = await fetch(`${base}${u}`);
+      assert.equal(r.status, 400, `Expected 400 for ${u}, got ${r.status}`);
+    }
+
+    const badJsonPost = await fetch(`${base}/api/simulate/dca`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{invalid-json',
+    });
+    assert.equal(badJsonPost.status, 400);
+
+    const nanJsonPost = await fetch(`${base}/api/simulate/dca`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pool: validAddr, budget: NaN }),
+    });
+    assert.equal(nanJsonPost.status, 400);
+
+    const hugePost = await fetch(`${base}/api/simulate/dca`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pool: validAddr, note: 'x'.repeat(70 * 1024) }),
+    });
+    assert.equal(hugePost.status, 413);
+
+    const trav = await fetch(`${base}/..%2fpackage.json`);
+    assert.equal(trav.status, 404);
+  } finally {
+    server.close();
+  }
+
+  // Jupiter usdNotional validation + cache cap (500) + rate limiter Map bound (5000)
+  const jBad = await client.getJupiterQuoteUsdcToMint(validAddr, NaN);
+  assert.equal(jBad.ok, false);
+  const jOver = await client.getJupiterQuoteUsdcToMint(validAddr, 2_000_000);
+  assert.equal(jOver.ok, false);
+
+  for (let i = 0; i < 520; i += 1) {
+    await client.cgRequest(`/test/endpoint/${i}`);
+  }
+  assert.ok(client.cache.size <= 500);
+
+  let fakeNow = 50_000;
+  const limiter = createRateLimiter({ rpm: 5, windowMs: 60_000, nowFn: () => fakeNow });
+  for (let i = 0; i < 5200; i += 1) {
+    limiter(`10.1.${Math.floor(i / 256)}.${i % 256}`);
+  }
+  assert.ok(limiter.size() <= 5000);
+  fakeNow += 65_000;
+  limiter('10.1.2.3');
+  assert.equal(limiter.size(), 1);
+
+  const appJs = fs.readFileSync(path.resolve('public/app.js'), 'utf8');
+  assert.match(appJs, /tranches=\$\{encodeURIComponent\(tranches\)\}/);
+  assert.match(appJs, /data-mint="\$\{esc\(a\.mint\)\}"/);
+  assert.match(appJs, /&#39;/);
 });

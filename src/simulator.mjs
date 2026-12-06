@@ -76,8 +76,15 @@ export function simulatePaperDca({ ohlcvList, budgetUsd = 1000, tranches = 8 }) 
     return { ok: false, error: 'At least 2 live OHLCV candles are required for simulation' };
   }
 
-  const budget = Math.max(10, Number(budgetUsd) || 1000);
-  const nTranches = Math.max(2, Math.min(candles.length, Math.round(Number(tranches) || 8)));
+  const budget = Number(budgetUsd);
+  const trancheNum = Number(tranches);
+  if (!Number.isFinite(budget) || budget < 10) {
+    return { ok: false, error: 'budgetUsd must be a finite number >= 10' };
+  }
+  if (!Number.isFinite(trancheNum) || trancheNum < 2 || trancheNum > 200) {
+    return { ok: false, error: 'tranches must be a finite number between 2 and 200' };
+  }
+  const nTranches = Math.max(2, Math.min(candles.length, Math.round(trancheNum)));
   const sliceIndices = new Set();
   for (let i = 0; i < nTranches; i += 1) {
     const idx = Math.floor((i * (candles.length - 1)) / (nTranches - 1));
@@ -205,12 +212,17 @@ export function computeSlippageCurve({ coinGeckoPriceUsd, tokenDecimals = 6, quo
   let liquidityGrade = 'ILLIQUID';
   if (validTiers.length >= 2) {
     const tier5k = validTiers.find((t) => t.usdNotional === 5000);
-    const refTier = tier5k || validTiers[validTiers.length - 1];
-    const absSpread = Math.abs(refTier.spreadBps);
-    if (absSpread <= 50) liquidityGrade = 'DEEP';
-    else if (absSpread <= 250) liquidityGrade = 'MODERATE';
-    else if (absSpread <= 1000) liquidityGrade = 'THIN';
-    else liquidityGrade = 'ILLIQUID';
+    if (!tier5k) {
+      const largestValid = validTiers[validTiers.length - 1];
+      const absSpread = Math.abs(largestValid.spreadBps);
+      liquidityGrade = absSpread <= 1000 ? 'THIN' : 'ILLIQUID';
+    } else {
+      const absSpread = Math.abs(tier5k.spreadBps);
+      if (absSpread <= 50) liquidityGrade = 'DEEP';
+      else if (absSpread <= 250) liquidityGrade = 'MODERATE';
+      else if (absSpread <= 1000) liquidityGrade = 'THIN';
+      else liquidityGrade = 'ILLIQUID';
+    }
   }
 
   return {
