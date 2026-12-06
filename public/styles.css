@@ -118,6 +118,11 @@ th { font-size: 0.75rem; text-transform: uppercase; color: var(--muted); }
   gap: 2px;
 }
 .kpi strong { font-size: 0.98rem; }
+.col-stack { display: grid; gap: 16px; align-content: start; }
+.panel-head-inline { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 10px; }
+.sim-form-v2 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.col-stack > .panel:first-child .table-wrap { max-height: 480px; overflow-y: auto; }
+.badge-win { font-size: 0.68rem; padding: 2px 6px; border-radius: 4px; background: #143622; color: var(--green); border: 1px solid #2c7a4f; margin-left: 4px; }
 
 .chart-box {
   margin-top: 12px;

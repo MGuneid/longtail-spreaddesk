@@ -15,77 +15,125 @@
       <div class="topbar-right">
         <span id="tier-pill" class="pill">Loading...</span>
         <a class="attribution-badge" href="https://www.coingecko.com/en/api" target="_blank" rel="noopener noreferrer">
-          Data by CoinGecko API
+          Powered by CoinGecko API
         </a>
       </div>
     </header>
 
     <main class="layout">
       <nav class="tab-bar">
-        <button class="nav-btn active" data-view="view-spread" type="button">Solana Spread &amp; DCA Simulator</button>
-        <button class="nav-btn" data-view="view-rwa" type="button">Tokenized Stocks &amp; RWA Desk</button>
+        <button class="nav-btn active" data-view="view-spread" type="button">Solana Spread &amp; Backtester</button>
+        <button class="nav-btn" data-view="view-rwa" type="button">Solana LST &amp; RWA Desk</button>
       </nav>
 
       <section id="view-spread" class="view active">
         <div class="grid-two">
-          <div class="panel">
-            <h2>Live Solana Pool vs. Jupiter Execution</h2>
-            <p class="muted">Click any pool to compute real $100 USDC Jupiter spread and run the live OHLCV simulator.</p>
-            <div class="table-wrap">
-              <table>
-                <thead>
-                  <tr>
-                    <th>Pool / DEX</th>
-                    <th>Spot USD</th>
-                    <th>Liquidity</th>
-                    <th>24h Vol</th>
-                    <th>24h Chg</th>
-                  </tr>
-                </thead>
-                <tbody id="sol-pools-body">
-                  <tr><td colspan="5" class="muted">Loading Solana pools...</td></tr>
-                </tbody>
-              </table>
+          <div class="col-stack">
+            <div class="panel">
+              <h2>Live Solana Pool vs. Jupiter Execution</h2>
+              <p class="muted">Click any pool to measure multi-size Jupiter slippage ($100–$25k) and backtest strategies.</p>
+              <div class="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Pool / DEX</th>
+                      <th>Spot USD</th>
+                      <th>Liquidity</th>
+                      <th>24h Vol</th>
+                      <th>24h Chg</th>
+                    </tr>
+                  </thead>
+                  <tbody id="sol-pools-body">
+                    <tr><td colspan="5" class="muted">Loading Solana pools...</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <div class="panel">
+              <div class="panel-head-inline">
+                <h2>Multi-Size Slippage Curve ($100 – $25k)</h2>
+                <span id="liq-grade-badge" class="pill">Waiting pool...</span>
+              </div>
+              <div id="slippage-curve-box" class="table-wrap">
+                <p class="muted">Select a pool to query Jupiter USDC-to-token liquidity depth across 4 notional tiers.</p>
+              </div>
             </div>
           </div>
 
-          <div class="panel">
-            <h2>$1,000 Paper-Trade &amp; What-If DCA Simulator</h2>
-            <div id="spread-banner" class="spread-banner">
-              Select a pool on the left to measure Jupiter execution spread vs CoinGecko spot.
-            </div>
-            <form id="sim-form" class="sim-form">
-              <label>
-                Budget ($)
-                <input id="sim-budget" type="number" min="10" max="1000000" value="1000" />
-              </label>
-              <label>
-                DCA Slices
-                <input id="sim-tranches" type="number" min="2" max="48" value="8" />
-              </label>
-              <label>
-                Timeframe
-                <select id="sim-timeframe">
-                  <option value="hour" selected>Hourly (48h)</option>
-                  <option value="minute">Minute (48m)</option>
-                  <option value="day">Daily (48d)</option>
-                </select>
-              </label>
-              <button type="submit">Run Simulation</button>
-            </form>
+          <div class="col-stack">
+            <div class="panel">
+              <h2>Paper Simulator &amp; Quantitative Strategy Backtester</h2>
+              <div id="spread-banner" class="spread-banner">
+                Select a pool on the left to measure Jupiter execution spread vs CoinGecko spot.
+              </div>
+              <form id="sim-form" class="sim-form sim-form-v2">
+                <label>
+                  Budget ($)
+                  <input id="sim-budget" type="number" min="10" max="1000000" value="1000" />
+                </label>
+                <label>
+                  DCA Slices
+                  <input id="sim-tranches" type="number" min="2" max="48" value="8" />
+                </label>
+                <label>
+                  Fee (bps)
+                  <input id="sim-fee-bps" type="number" min="0" max="500" value="10" />
+                </label>
+                <label>
+                  Slip (bps)
+                  <input id="sim-slip-bps" type="number" min="0" max="500" value="15" />
+                </label>
+                <label>
+                  Timeframe
+                  <select id="sim-timeframe">
+                    <option value="hour" selected>Hourly (48h)</option>
+                    <option value="minute">Minute (48m)</option>
+                    <option value="day">Daily (48d)</option>
+                  </select>
+                </label>
+                <button type="submit">Run Backtest</button>
+              </form>
 
-            <div id="sim-kpis" class="kpi-grid"></div>
-            <div id="equity-chart" class="chart-box">
-              <p class="muted">Live SVG equity curve renders here after selecting a pool.</p>
-            </div>
-            <div class="attribution-line">
-              Live candle &amp; pricing telemetry: <a href="https://www.coingecko.com/en/api" target="_blank" rel="noopener noreferrer">Data by CoinGecko API</a>
+              <div id="sim-kpis" class="kpi-grid"></div>
+              <div id="equity-chart" class="chart-box">
+                <p class="muted">Live SVG equity curve renders here after selecting a pool.</p>
+              </div>
+              <div id="backtest-table-box" class="table-wrap" style="margin-top: 12px;">
+                <p class="muted">Comparing DCA Baseline, Mean-Reversion Z-Score, and EMA Crossover...</p>
+              </div>
+              <div class="attribution-line">
+                Live candle &amp; pricing telemetry: <a href="https://www.coingecko.com/en/api" target="_blank" rel="noopener noreferrer">Powered by CoinGecko API</a>
+              </div>
             </div>
           </div>
         </div>
       </section>
 
       <section id="view-rwa" class="view">
+        <div class="panel" style="margin-bottom: 16px;">
+          <h2>Solana-Native LST, RWA &amp; Stable Basket (Mints + Live Markets)</h2>
+          <p class="muted">Verified Solana mints paired with CoinGecko `/coins/markets` telemetry. Click any row to query Jupiter slippage tiers.</p>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Asset</th>
+                  <th>Category</th>
+                  <th>Solana Mint</th>
+                  <th>Price USD</th>
+                  <th>24h</th>
+                  <th>Market Cap</th>
+                  <th>24h Vol</th>
+                </tr>
+              </thead>
+              <tbody id="solana-rwa-body">
+                <tr><td colspan="7" class="muted">Loading Solana LST &amp; RWA basket...</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
         <div class="grid-two">
           <div class="panel">
             <h2>Tokenized Stocks (CoinGecko Category)</h2>
@@ -131,8 +179,8 @@
     </main>
 
     <footer class="footer">
-      <span>LongTail SpreadDesk — Real-Time Spreads &amp; Paper DCA Terminal</span>
-      <a href="https://www.coingecko.com/en/api" target="_blank" rel="noopener noreferrer">Data by CoinGecko API</a>
+      <span>LongTail SpreadDesk v2 — Multi-Size Slippage Curves &amp; OHLCV Strategy Backtester</span>
+      <a href="https://www.coingecko.com/en/api" target="_blank" rel="noopener noreferrer">Powered by CoinGecko API</a>
     </footer>
 
     <script type="module" src="/app.js"></script>

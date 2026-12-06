@@ -58,15 +58,125 @@ async function loadHealth() {
   pill.textContent = d.tierStatus?.tier === 'pro' ? 'CoinGecko Pro/Analyst' : 'CoinGecko Demo Tier';
 }
 
+function renderStrategyChart(btRes) {
+  if (!btRes?.ok || !btRes.strategies) return '';
+  const dcaCurve = btRes.strategies.dca_baseline?.equityCurve || [];
+  const zCurve = btRes.strategies.mean_reversion_zscore?.equityCurve || [];
+  const emaCurve = btRes.strategies.ema_crossover?.equityCurve || [];
+  if (dcaCurve.length < 2) return '';
+
+  const w = 640;
+  const h = 210;
+  const pad = 22;
+  const vals = [...dcaCurve, ...zCurve, ...emaCurve].map((c) => c.equity);
+  const minV = Math.min(...vals);
+  const maxV = Math.max(...vals);
+  const span = maxV - minV || 1;
+  const toX = (i, len) => pad + (i * (w - 2 * pad)) / Math.max(1, len - 1);
+  const toY = (v) => h - pad - ((v - minV) / span) * (h - 2 * pad);
+  const pts = (arr) => arr.map((c, i) => `${toX(i, arr.length).toFixed(1)},${toY(c.equity).toFixed(1)}`).join(' ');
+
+  return `
+    <svg viewBox="0 0 ${w} ${h}" class="svg-chart" role="img" aria-label="Multi-strategy equity curve">
+      <line x1="${pad}" y1="${h - pad}" x2="${w - pad}" y2="${h - pad}" stroke="#2b3a4f" />
+      <polyline fill="none" stroke="#4ade80" stroke-width="2.2" points="${pts(dcaCurve)}" />
+      <polyline fill="none" stroke="#38bdf8" stroke-width="2.2" points="${pts(zCurve)}" />
+      <polyline fill="none" stroke="#facc15" stroke-width="2.2" points="${pts(emaCurve)}" />
+      <text x="${pad}" y="14" fill="#8b9bb4" font-size="11">High: $${maxV.toFixed(2)} | Low: $${minV.toFixed(2)}</text>
+      <text x="${w - 305}" y="14" fill="#4ade80" font-size="11">■ DCA</text>
+      <text x="${w - 235}" y="14" fill="#38bdf8" font-size="11">■ Z-Score MR</text>
+      <text x="${w - 125}" y="14" fill="#facc15" font-size="11">■ EMA Cross</text>
+    </svg>
+  `;
+}
+
+function renderSlippageCurve(curveRes) {
+  const badge = el('liq-grade-badge');
+  const box = el('slippage-curve-box');
+  if (!curveRes?.ok || !curveRes.curve) {
+    if (badge) badge.textContent = 'Unavailable';
+    if (box) box.innerHTML = `<p class="muted">${esc(curveRes?.error || 'Curve unavailable')}</p>`;
+    return;
+  }
+  const c = curveRes.curve;
+  if (badge) badge.textContent = `Grade: ${c.liquidityGrade}`;
+  box.innerHTML = `
+    <table>
+      <thead>
+        <tr><th>Size</th><th>Eff. Price</th><th>Spread (bps)</th><th>Impact</th><th>Delta vs $100</th><th>Routes</th></tr>
+      </thead>
+      <tbody>
+        ${(c.tiers || [])
+          .map((t) => {
+            if (!t.valid) {
+              return `<tr><td>$${t.usdNotional.toLocaleString()}</td><td colspan="5" class="muted">${esc(t.error || 'Unavailable')}</td></tr>`;
+            }
+            const cls = Math.abs(t.spreadBps) > 250 ? 'neg' : Math.abs(t.spreadBps) <= 50 ? 'pos' : '';
+            return `<tr>
+              <td><strong>$${t.usdNotional.toLocaleString()}</strong></td>
+              <td>${fmtPrice(t.effectivePriceUsd)}</td>
+              <td class="${cls}">${t.spreadBps} bps</td>
+              <td>${t.priceImpactBps ?? '—'} bps</td>
+              <td>${t.incrementalSlippageBps >= 0 ? '+' : ''}${t.incrementalSlippageBps} bps</td>
+              <td class="muted">${esc((t.routeLabels || []).slice(0, 2).join(' → ') || 'Direct')}</td>
+            </tr>`;
+          })
+          .join('')}
+      </tbody>
+    </table>
+  `;
+}
+
+function renderBacktestTable(btRes) {
+  const box = el('backtest-table-box');
+  if (!box) return;
+  if (!btRes?.ok || !btRes.strategies) {
+    box.innerHTML = `<p class="neg">${esc(btRes?.error || 'Backtest failed')}</p>`;
+    return;
+  }
+  const labels = {
+    dca_baseline: 'DCA Baseline',
+    mean_reversion_zscore: 'Mean-Reversion Z',
+    ema_crossover: 'EMA Crossover',
+  };
+  const rows = Object.entries(btRes.strategies).map(([key, s]) => {
+    const winTag = key === btRes.winner ? ' <span class="badge-win">TOP</span>' : '';
+    const retCls = s.totalReturnPct >= 0 ? 'pos' : 'neg';
+    return `<tr>
+      <td><strong>${labels[key] || esc(key)}</strong>${winTag}</td>
+      <td class="${retCls}">$${s.finalUsd.toFixed(2)} (${s.totalReturnPct >= 0 ? '+' : ''}${s.totalReturnPct}%)</td>
+      <td>${s.maxDrawdownPct}%</td>
+      <td>${s.sharpeRatio} / ${s.sortinoRatio}</td>
+      <td>${s.winRatePct}%</td>
+      <td>${s.profitFactor}</td>
+      <td>${s.tradeCount}</td>
+    </tr>`;
+  });
+  box.innerHTML = `
+    <table>
+      <thead>
+        <tr><th>Strategy (${btRes.feeBps}+${btRes.slippageBps} bps cost)</th><th>Final (Return)</th><th>Max DD</th><th>Sharpe / Sortino</th><th>Win %</th><th>PF</th><th>Trades</th></tr>
+      </thead>
+      <tbody>${rows.join('')}</tbody>
+    </table>
+  `;
+}
+
 async function runSpreadAndSim(pool) {
   state.selectedPool = pool;
-  el('spread-banner').innerHTML = `Checking live Jupiter $100 USDC quote vs CoinGecko spot for <strong>${esc(pool.name)}</strong>...`;
+  el('spread-banner').innerHTML = `Checking live Jupiter quotes &amp; strategy backtest for <strong>${esc(pool.name)}</strong>...`;
 
-  const [spreadRes, simRes] = await Promise.all([
+  const budget = el('sim-budget').value;
+  const tranches = el('sim-tranches').value;
+  const feeBps = el('sim-fee-bps')?.value || '10';
+  const slipBps = el('sim-slip-bps')?.value || '15';
+  const timeframe = el('sim-timeframe').value;
+
+  const [spreadRes, simRes, curveRes, btRes] = await Promise.all([
     fetch(`/api/spread/quote?mint=${encodeURIComponent(pool.baseMint)}&cgPrice=${pool.priceUsd}&usd=100`).then((r) => r.json()),
-    fetch(
-      `/api/simulate/dca?pool=${encodeURIComponent(pool.poolAddress)}&budget=${encodeURIComponent(el('sim-budget').value)}&tranches=${encodeURIComponent(el('sim-tranches').value)}&timeframe=${encodeURIComponent(el('sim-timeframe').value)}&limit=48`,
-    ).then((r) => r.json()),
+    fetch(`/api/simulate/dca?pool=${encodeURIComponent(pool.poolAddress)}&budget=${encodeURIComponent(budget)}&tranches=${encodeURIComponent(tranches)}&timeframe=${encodeURIComponent(timeframe)}&limit=48`).then((r) => r.json()),
+    fetch(`/api/spread/curve?mint=${encodeURIComponent(pool.baseMint)}&cgPrice=${pool.priceUsd}`).then((r) => r.json()),
+    fetch(`/api/backtest/strategy?pool=${encodeURIComponent(pool.poolAddress)}&strategy=all&budget=${encodeURIComponent(budget)}&feeBps=${encodeURIComponent(feeBps)}&slippageBps=${encodeURIComponent(slipBps)}&timeframe=${encodeURIComponent(timeframe)}&limit=48`).then((r) => r.json()),
   ]);
 
   if (spreadRes.ok && spreadRes.spread?.valid) {
@@ -83,6 +193,9 @@ async function runSpreadAndSim(pool) {
     `;
   }
 
+  renderSlippageCurve(curveRes);
+  renderBacktestTable(btRes);
+
   if (simRes.ok) {
     const l = simRes.lumpSum;
     const d = simRes.dca;
@@ -91,7 +204,7 @@ async function runSpreadAndSim(pool) {
       <div class="kpi"><span class="muted">What-If DCA (${simRes.tranchesExecuted} slices)</span><strong class="${d.pnlUsd >= 0 ? 'pos' : 'neg'}">$${d.finalUsd} (${d.returnPct}%)</strong><span class="muted">Max DD: ${d.maxDrawdownPct}%</span></div>
       <div class="kpi"><span class="muted">DCA vs Lump Edge</span><strong class="${simRes.dcaEdgeUsd >= 0 ? 'pos' : 'neg'}">${simRes.dcaEdgeUsd >= 0 ? '+' : ''}$${simRes.dcaEdgeUsd}</strong><span class="muted">${simRes.candlesUsed} live candles</span></div>
     `;
-    el('equity-chart').innerHTML = renderEquitySvg(simRes.curve);
+    el('equity-chart').innerHTML = btRes?.ok ? renderStrategyChart(btRes) : renderEquitySvg(simRes.curve);
   } else {
     el('sim-kpis').innerHTML = `<p class="neg">${esc(simRes.error || 'Simulation failed')}</p>`;
   }
@@ -151,11 +264,34 @@ function renderMarketTable(tbodyId, rows) {
 }
 
 async function loadRwaMarkets() {
-  const res = await fetch('/api/markets/rwa');
-  const data = await res.json();
-  if (!data.ok) return;
-  renderMarketTable('stocks-body', data.tokenizedStocks);
-  renderMarketTable('rwa-body', data.rwaMarkets);
+  const [rwaRes, solRwaRes] = await Promise.all([
+    fetch('/api/markets/rwa').then((r) => r.json()).catch(() => ({ ok: false })),
+    fetch('/api/markets/solana-rwa').then((r) => r.json()).catch(() => ({ ok: false })),
+  ]);
+  if (rwaRes.ok) {
+    renderMarketTable('stocks-body', rwaRes.tokenizedStocks);
+    renderMarketTable('rwa-body', rwaRes.rwaMarkets);
+  }
+  const solTbody = el('solana-rwa-body');
+  if (solTbody && solRwaRes.assets) {
+    solTbody.innerHTML = solRwaRes.assets
+      .map((a) => {
+        const chg = Number(a.price_change_percentage_24h || 0);
+        const mintLabel = a.mint ? `<code>${esc(a.mint.slice(0, 6))}...${esc(a.mint.slice(-4))}</code>` : '<span class="muted">Cross-chain ID</span>';
+        return `
+          <tr>
+            <td><strong>${esc(a.symbol)}</strong> <span class="muted">${esc(a.name)}</span></td>
+            <td><span class="pill">${esc(a.category)}</span></td>
+            <td>${mintLabel}</td>
+            <td>${a.current_price != null ? fmtPrice(a.current_price) : '—'}</td>
+            <td class="${chg >= 0 ? 'pos' : 'neg'}">${chg >= 0 ? '+' : ''}${chg.toFixed(2)}%</td>
+            <td>${a.market_cap != null ? fmtUsd(a.market_cap) : '—'}</td>
+            <td>${a.total_volume != null ? fmtUsd(a.total_volume) : '—'}</td>
+          </tr>
+        `;
+      })
+      .join('');
+  }
 }
 
 for (const btn of document.querySelectorAll('.nav-btn')) {

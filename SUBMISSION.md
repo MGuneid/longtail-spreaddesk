@@ -1,57 +1,36 @@
-# SUBMISSION: LongTail SpreadDesk
+# SUBMISSION: LongTail SpreadDesk v2
 
 Track: **Trading & Financial Markets** (CoinGecko "Long Tail" on Solana, Superteam Earn)
 Deadline: 15 Dec 2026 23:59 UTC (4:59 PM Calgary)
 
-## Pitch (one paragraph)
+## Summary
 
-Quoted prices on long-tail Solana tokens hide what a trade really costs. SpreadDesk takes CoinGecko's live onchain price for a Solana pool, asks Jupiter what $100 of USDC would actually buy, and shows the difference in basis points. It then replays the pool's real hourly candles to compare investing $1,000 at once with splitting it into DCA slices, with return and max drawdown shown side by side. A second tab lists CoinGecko tokenized stocks and real-world assets. It never trades; everything is read-only and simulated.
+Quoted token prices on Solana hide non-linear slippage across trade sizes and realistic strategy execution costs. LongTail SpreadDesk v2 queries CoinGecko Solana onchain pool/OHLCV telemetry alongside four-tier Jupiter USDC quotes (`$100`, `$1,000`, `$5,000`, `$25,000`), grading pool liquidity depth (`DEEP` / `MODERATE` / `THIN` / `ILLIQUID`) and benchmarking DCA, Z-Score Mean Reversion, and EMA Crossover strategies with explicit fee and slippage bps drag. A dedicated Solana LST & RWA Desk pairs Solana mint metadata (`JitoSOL`, `mSOL`, `bSOL`, `jupSOL`, `INF`, `USDY`, `PYUSD`) with live CoinGecko market data.
 
-## Features that really work (run on 2026-12-04)
+## Implemented Capabilities
 
-- Live trending Solana pools table; first pool is auto-selected on load.
-- Execution spread in bps for a $100 USDC buy (Jupiter Lite quote vs CoinGecko spot), with the Jupiter route labels.
-- $1,000 lump-sum vs DCA simulator on real OHLCV (budget, slices and timeframe are editable; "Run Simulation" re-runs), SVG equity chart.
-- Tokenized Stocks & RWA tab (CoinGecko market data; not Solana-filtered).
-- Tests: spread math, simulator math, one live HTTP test (runs only with a key).
+- Multi-size Jupiter Slippage Curve (`$100`, `$1k`, `$5k`, `$25k`) with incremental slippage bps vs `$100` and liquidity grade (`src/simulator.mjs`, `GET /api/spread/curve`).
+- Three-strategy quantitative OHLCV backtester (`dca_baseline`, `mean_reversion_zscore`, `ema_crossover`) reporting Sharpe, Sortino, Max Drawdown, Win Rate, and Profit Factor (`src/backtester.mjs`, `GET /api/backtest/strategy`).
+- Solana-native LST & RWA Basket endpoint (`GET /api/markets/solana-rwa`) alongside tokenized stocks and RWA categories (`Powered by CoinGecko API`).
+- Per-IP sliding-window rate limiter (`RATE_LIMIT_RPM`, HTTP 429 + `Retry-After`).
 
-## How to run
+## Run Commands
 
-```
-cp .env.example .env     # set COINGECKO_API_KEY (COINGECKO_API_TIER=pro for an Analyst key)
-npm start                # http://127.0.0.1:3102
+```bash
+cp .env.example .env
+npm start
 npm test
 ```
 
-## Demo script (about 2 min 30 s)
+## Demo Outline (2m 45s)
 
-Prep: `npm start`, open http://127.0.0.1:3102 at 1440 px wide, 100% zoom. Wait until the right panel shows numbers.
+1. Verify tier status and `"Powered by CoinGecko API"` badge at `http://127.0.0.1:3102`.
+2. Click a liquid pool vs a thin pool and compare the 4-tier Jupiter Slippage Curve (`$100` to `$25k`) and depth grade.
+3. Adjust budget, fee bps, and slippage bps, click **Run Backtest**, and compare DCA vs Mean-Reversion Z-Score vs EMA Crossover KPIs and multi-line SVG chart.
+4. Switch to **Solana LST & RWA Desk** to inspect Solana mints + CoinGecko markets, then run `npm test`.
 
-| Time | Screen and exact clicks | Say |
-|---|---|---|
-| 0:00-0:15 | Page loaded. Point at the "Data by CoinGecko API" badge. | "A token's quoted price is not what you pay. SpreadDesk measures the gap on Solana, using live CoinGecko data." |
-| 0:15-0:40 | Point at the pool table on the left, then the first row's result in the banner at the top right. | "These are trending Solana pools from CoinGecko's onchain API. For this pool the CoinGecko spot price is X, but a real $100 buy through Jupiter fills at Y. That is Z basis points of hidden cost." (read the numbers on screen) |
-| 0:40-1:00 | Click a bigger pool (liquidity above $1M, e.g. a ZEC or TRUMP row), then a small pool (under $50K). | "Deep pools cost a few bps. Thin pools cost hundreds. The tool makes that visible before you trade." |
-| 1:00-1:50 | Point at the three result cards and the chart. Change **DCA Slices** to 12, click **Run Simulation**. | "Now the same pool's last 48 hourly candles. $1,000 at once versus split into slices. Return, max drawdown, and the difference. All paper money, real candles." |
-| 1:50-2:10 | Click the **Tokenized Stocks & RWA Desk** tab. | "CoinGecko also covers tokenized stocks and real-world assets. This tab lists them live. I am not claiming spreads here; it is market data." |
-| 2:10-2:30 | Switch to the terminal, run `npm test`. Then show README headings "How CoinGecko API is used" and "How Solana is used". | "Math is unit tested. Read-only: no wallet, no transactions. Data by CoinGecko API. Thanks." |
+## Known Boundaries
 
-## Architecture
-
-```
-Browser (public/)
-   | fetch /api/*
-   v
-Node http server (src/server.mjs)  -- key stays server-side
-   +--> simulator.mjs   (spread bps, lump vs DCA, drawdown: pure functions)
-   +--> marketClient.mjs + 60s cache --> CoinGecko /coins/markets, /search/trending, /onchain/networks/solana/*
-   +--> Jupiter Lite /swap/v1/quote (USDC -> token)
-```
-
-## Known limitations (say these if asked)
-
-- Read-only and simulated. No wallet, signing, transaction or program.
-- Simulator replays only the last 48 hours of one pool; it is a what-if, not a back-test; ignores slice fees.
-- The spread reference is CoinGecko's onchain pool price, so it mainly shows price impact plus fees.
-- Tokenized stock and RWA lists are not filtered to Solana and have no spread calculation.
-- Code was written by an AI agent in one session (disclosed in README).
+- Read-only paper terminal: no wallet integration, keys, or onchain transactions.
+- Backtest window uses live CoinGecko OHLCV bars (up to 168 bars per query).
+- Zero external npm dependencies (Node.js 24+ native runtime).

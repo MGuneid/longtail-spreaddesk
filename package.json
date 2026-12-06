@@ -1,7 +1,7 @@
 {
   "name": "longtail-spreaddesk",
-  "version": "1.0.0",
-  "description": "Solana tokenized equities/RWA & long-tail DEX spread terminal + live-OHLCV $1,000 paper-trade and DCA simulator powered by CoinGecko API",
+  "version": "2.0.0",
+  "description": "Solana RWA/LST & long-tail DEX multi-size slippage curve + OHLCV quantitative strategy backtester powered by CoinGecko API",
   "type": "module",
   "main": "src/server.mjs",
   "scripts": {

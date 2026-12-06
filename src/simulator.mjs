@@ -156,3 +156,68 @@ export function simulatePaperDca({ ohlcvList, budgetUsd = 1000, tranches = 8 }) 
     curve,
   };
 }
+
+export function computeSlippageCurve({ coinGeckoPriceUsd, tokenDecimals = 6, quotes = [] }) {
+  const cgPrice = Number(coinGeckoPriceUsd || 0);
+  const tiers = (Array.isArray(quotes) ? quotes : []).map((q) => {
+    const usdNotional = Number(q?.usdNotional || 0);
+    if (!q?.ok || cgPrice <= 0) {
+      return {
+        usdNotional,
+        valid: false,
+        tokensOut: 0,
+        effectivePriceUsd: null,
+        spreadBps: null,
+        priceImpactBps: null,
+        incrementalSlippageBps: null,
+        routeLabels: q?.routeLabels || [],
+        error: q?.error || (cgPrice <= 0 ? 'Missing reference price' : 'Quote unavailable'),
+      };
+    }
+    const sp = computeExecutionSpread({
+      coinGeckoPriceUsd: cgPrice,
+      usdNotional,
+      outAmountRaw: q.outAmountRaw,
+      tokenDecimals,
+    });
+    const priceImpactBps = q.priceImpactPct != null ? Math.round(Number(q.priceImpactPct) * 10_000) : null;
+    return {
+      usdNotional,
+      valid: sp.valid,
+      tokensOut: sp.tokensOut,
+      effectivePriceUsd: sp.jupiterEffectivePriceUsd,
+      spreadBps: sp.spreadBps,
+      priceImpactBps,
+      incrementalSlippageBps: 0,
+      routeLabels: q.routeLabels || [],
+      error: sp.valid ? null : 'Zero quote output',
+    };
+  });
+
+  const validTiers = tiers.filter((t) => t.valid);
+  const baseSpread = validTiers.length ? validTiers[0].spreadBps : 0;
+  let maxSpreadBps = null;
+  for (const t of validTiers) {
+    t.incrementalSlippageBps = t.spreadBps - baseSpread;
+    if (maxSpreadBps === null || t.spreadBps > maxSpreadBps) maxSpreadBps = t.spreadBps;
+  }
+
+  let liquidityGrade = 'ILLIQUID';
+  if (validTiers.length >= 2) {
+    const tier5k = validTiers.find((t) => t.usdNotional === 5000);
+    const refTier = tier5k || validTiers[validTiers.length - 1];
+    const absSpread = Math.abs(refTier.spreadBps);
+    if (absSpread <= 50) liquidityGrade = 'DEEP';
+    else if (absSpread <= 250) liquidityGrade = 'MODERATE';
+    else if (absSpread <= 1000) liquidityGrade = 'THIN';
+    else liquidityGrade = 'ILLIQUID';
+  }
+
+  return {
+    valid: validTiers.length > 0,
+    coinGeckoPriceUsd: cgPrice,
+    tiers,
+    maxSpreadBps,
+    liquidityGrade,
+  };
+}

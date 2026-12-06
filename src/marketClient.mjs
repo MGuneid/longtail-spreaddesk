@@ -4,6 +4,17 @@ import path from 'node:path';
 export const USDC_MINT = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v';
 export const SOL_MINT = 'So11111111111111111111111111111111111111112';
 
+export const SOLANA_NATIVE_BASKET = [
+  { id: 'jito-staked-sol', symbol: 'JITOSOL', name: 'Jito Staked SOL', category: 'Solana LST', mint: 'J1toso1uCk3RLmjorhTtrVwY9HJ7X8V9yYac6Y7kGCPn', decimals: 9 },
+  { id: 'msol', symbol: 'MSOL', name: 'Marinade Staked SOL', category: 'Solana LST', mint: 'mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So', decimals: 9 },
+  { id: 'blazestake-staked-sol', symbol: 'BSOL', name: 'BlazeStake Staked SOL', category: 'Solana LST', mint: 'bSo13r4TkiE4KumL71LsHTPpL2euBYLFx6h9HP3piy1', decimals: 9 },
+  { id: 'jupiter-staked-sol', symbol: 'JUPSOL', name: 'Jupiter Staked SOL', category: 'Solana LST', mint: 'jupSoLaHXQiZZTSfEWMTRRgpnyFm8f6sZdosWBjx93v', decimals: 9 },
+  { id: 'socean-staked-sol', symbol: 'INF', name: 'Sanctum Infinity', category: 'Solana LST', mint: '5oVNBeEEQvYi1cX3ir8Dx5n1P7pdxydbGF2X4TxVusJm', decimals: 9 },
+  { id: 'ondo-us-dollar-yield', symbol: 'USDY', name: 'Ondo US Dollar Yield', category: 'Solana RWA', mint: 'A1KLoBrKBde8Ty9qtNQUtq3C2ortoC3u7twggz7sEto6', decimals: 6 },
+  { id: 'paypal-usd', symbol: 'PYUSD', name: 'PayPal USD', category: 'Solana Stable/RWA', mint: '2b1kV6DkPAnxd5ixfnxCpjxmKwqjjaYmCZfHsFu24GXo', decimals: 6 },
+  { id: 'ondo-finance', symbol: 'ONDO', name: 'Ondo Finance', category: 'RWA Governance', mint: null, decimals: 18 },
+];
+
 export function loadLocalEnv(cwd = process.cwd()) {
   const envPath = path.join(cwd, '.env');
   if (!fs.existsSync(envPath)) return;
@@ -197,5 +208,40 @@ export class SpreadMarketClient {
       clearTimeout(timer);
       return { ok: false, status: 0, error: err?.message || 'Jupiter request failed' };
     }
+  }
+
+  async getSolanaNativeRwaBasket() {
+    const ids = SOLANA_NATIVE_BASKET.map((x) => x.id).join(',');
+    const res = await this.cgRequest(
+      `/coins/markets?vs_currency=usd&ids=${encodeURIComponent(ids)}&order=market_cap_desc&per_page=20&page=1`,
+    );
+    const byId = new Map((Array.isArray(res.data) ? res.data : []).map((row) => [row.id, row]));
+    const assets = SOLANA_NATIVE_BASKET.map((item) => {
+      const m = byId.get(item.id) || {};
+      return {
+        ...item,
+        current_price: m.current_price ?? null,
+        market_cap: m.market_cap ?? null,
+        total_volume: m.total_volume ?? null,
+        price_change_percentage_24h: m.price_change_percentage_24h ?? null,
+        marketDataAvailable: Boolean(m.id),
+      };
+    });
+    return {
+      ok: res.ok,
+      status: res.status,
+      endpoint: res.endpoint,
+      fetchedAtUtc: res.fetchedAtUtc,
+      cached: res.cached,
+      assets,
+    };
+  }
+
+  async getJupiterSlippageCurve(outputMint, notionals = [100, 1000, 5000, 25000]) {
+    const cleanTiers = (Array.isArray(notionals) ? notionals : [100, 1000, 5000, 25000])
+      .map((n) => Number(n))
+      .filter((n) => Number.isFinite(n) && n > 0);
+    const quotes = await Promise.all(cleanTiers.map((usd) => this.getJupiterQuoteUsdcToMint(outputMint, usd)));
+    return { mint: outputMint, notionals: cleanTiers, quotes };
   }
 }

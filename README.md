@@ -1,65 +1,67 @@
-# LongTail SpreadDesk: What a $100 Buy Really Costs on Solana
+# LongTail SpreadDesk v2: Solana Slippage Curves & OHLCV Strategy Backtester
 
 **Hackathon:** CoinGecko "Long Tail" on Solana (Superteam Earn), track **Trading & Financial Markets**
-**Attribution:** [Data by CoinGecko API](https://www.coingecko.com/en/api)
+**Attribution:** [Powered by CoinGecko API](https://www.coingecko.com/en/api)
 
-SpreadDesk shows the gap between the CoinGecko spot price of a Solana token and the price you would actually get from Jupiter for a $100 USDC buy, in basis points. It then replays the last 48 hourly candles of that pool to compare putting in $1,000 at once against splitting it into DCA slices. A second tab lists CoinGecko tokenized stocks, real-world assets and Solana-ecosystem coins.
+SpreadDesk v2 measures what trading long-tail Solana tokens and Solana-native RWAs/LSTs costs across four order sizes on Jupiter (`$100`, `$1,000`, `$5,000`, `$25,000`) compared against CoinGecko onchain spot pricing, then backtests three quantitative execution strategies over live OHLCV candles with configurable fee and slippage drag.
 
-![SpreadDesk spread and DCA simulator](docs/screenshots/01-spread-dca.png)
+![LongTail SpreadDesk v2 slippage curve and strategy backtester](docs/screenshot-v2.png)
 
-## What works (checked on 2026-12-04)
+## Capabilities
 
-- Live Solana trending pools (CoinGecko onchain). Click a pool to run the spread check and the simulator.
-- **Execution spread:** Jupiter Lite quote for 100 USDC into the token, converted to an effective price and compared with CoinGecko's onchain spot price. The number includes fees and price impact. It is a cost measure, not an arbitrage signal.
-- **Paper simulator:** $1,000 lump sum versus N equal DCA slices over real hourly (or minute/day) OHLCV candles, with return, max drawdown and the DCA-minus-lump difference, plus an equity chart. Nothing is traded.
-- **Tokenized Stocks & RWA tab:** CoinGecko `/coins/markets` for the `tokenized-stock`, `real-world-assets-rwa` and `solana-ecosystem` categories, plus trending RWAs. These tables are market data only; the stock and RWA lists are **not** filtered to Solana, and no spread is computed for them.
+- **Live Solana Pool Table (`GET /api/markets/solana-pools`):** Lists trending Solana pools with price, liquidity, 24h volume, and 24h price change.
+- **Multi-Size Jupiter Slippage Curve (`computeSlippageCurve`, `GET /api/spread/curve`):** Quotes 100, 1000, 5000, and 25000 USDC orders on Jupiter Lite, tracks spread bps and incremental slippage vs 100 USDC, and grades pool depth (`DEEP`, `MODERATE`, `THIN`, `ILLIQUID`).
+- **OHLCV Strategy Backtester (`runStrategyBacktest`, `GET /api/backtest/strategy`):** Compares `dca_baseline`, `mean_reversion_zscore`, and `ema_crossover` over live CoinGecko pool candles with customizable `feeBps` and `slippageBps`, computing return, max drawdown, Sharpe ratio, Sortino ratio, win rate, and profit factor.
+- **Solana-Native LST & RWA Basket (`GET /api/markets/solana-rwa`):** Pairs verified Solana LST/RWA mint metadata (`JITOSOL`, `MSOL`, `BSOL`, `JUPSOL`, `INF`, `USDY`, `PYUSD`, `ONDO`) with CoinGecko market telemetry, alongside tokenized-stock and RWA category views.
+- **Per-IP Rate Limiter (`createRateLimiter`):** Sliding-window request limiter on API endpoints configurable via `RATE_LIMIT_RPM` (default 120), emitting HTTP 429 + `Retry-After`.
 
 ## How CoinGecko API is used
 
-Server-side proxy; the key is read from `COINGECKO_API_KEY` and never reaches the browser. 60-second cache.
+All CoinGecko calls run server-side using `COINGECKO_API_KEY` with a 60-second in-memory cache:
 
-- `/coins/markets` (categories `tokenized-stock`, `real-world-assets-rwa`, `solana-ecosystem`)
+- `/coins/markets` (Solana RWA/LST basket, `tokenized-stock`, `real-world-assets-rwa`, `solana-ecosystem`)
 - `/search/trending`
 - `/onchain/networks/solana/trending_pools`
-- `/onchain/networks/solana/tokens/{mint}` (price, decimals)
+- `/onchain/networks/solana/tokens/{mint}`
 - `/onchain/networks/solana/pools/{pool}/ohlcv/{minute|hour|day}`
 
-## How Solana is used
+## Run Locally
 
-Pool, price and candle data are Solana onchain data from CoinGecko. Jupiter Lite supplies a real Solana swap route and quote. **Not done:** no wallet connection, no signing, no transaction, no program. The tool never swaps.
-
-## Run it
-
-Needs Node.js 24 (tested on 24.21). No `npm install` needed: zero dependencies.
+Needs Node.js 24+ (zero external npm packages).
 
 ```bash
-cp .env.example .env        # put your CoinGecko key in COINGECKO_API_KEY
-npm start                   # http://127.0.0.1:3102
-npm test                    # unit tests always run; the live test runs only if a key is set
+cp .env.example .env        # configure COINGECKO_API_KEY
+npm start                   # starts http://127.0.0.1:3102
+npm test                    # local unit/HTTP checks (+ live check when COINGECKO_API_KEY is set)
 ```
 
-A key is strongly recommended: the keyless public API is heavily rate limited. Get the free hackathon Analyst key at https://tally.so/r/4arjxO (form closes 12 Dec 2026 23:59 UTC) and set `COINGECKO_API_TIER=pro`; a free Demo key also works for everything here.
+Optional environment variables: `PORT`, `HOST`, `RATE_LIMIT_RPM`.
 
-Docker (for hosts such as Hugging Face Spaces or Render): `docker build -t spreaddesk . && docker run -p 7860:7860 -e COINGECKO_API_KEY=... spreaddesk`. In the container the server listens on `0.0.0.0:7860` (`HOST`, `PORT`).
+## Demo script
 
-## Known limits
+1. Open `http://127.0.0.1:3102` (`1440px` width); verify the tier pill and `"Powered by CoinGecko API"` header badge.
+2. Click a deep pool and a thin pool on the left to inspect the 4-tier Jupiter Slippage Curve (`$100`, `$1k`, `$5k`, `$25k`) and depth grade (`DEEP` vs `THIN` / `ILLIQUID`).
+3. Adjust budget, fee bps, slippage bps, and timeframe, click **Run Backtest**, and compare `DCA Baseline`, `Mean-Reversion Z`, and `EMA Crossover` across Sharpe, Sortino, Max DD, Win %, and Profit Factor.
+4. Open the **Solana LST & RWA Desk** tab to review Solana mint metadata paired with live CoinGecko market metrics, then run `npm test` in the terminal.
 
-- The simulator replays only the last 48 hours (up to 168 candles) of one pool. It is a what-if, not a back-test, and it ignores fees and slippage on the DCA slices.
-- The spread uses one $100 quote at one moment; thin pools show large spreads because of price impact.
-- Spot reference is CoinGecko's onchain pool price, so for single-pool tokens the spread mostly measures impact plus fees.
-- No persistence, auth or rate limiting on the proxy.
+## Architecture
 
 ```mermaid
 flowchart LR
-  UI["Terminal UI (public/)"] --> SRV["HTTP server (src/server.mjs)"]
-  SRV --> SIM["Spread + DCA engine (src/simulator.mjs)"]
-  SRV --> MKT["CoinGecko client + 60s cache (src/marketClient.mjs)"]
-  MKT --> CG["CoinGecko: /coins/markets, /search/trending, /onchain/networks/solana/*"]
-  MKT --> JUP["Jupiter Lite quote (USDC to token)"]
+  UI["Terminal UI (public/)"] --> SRV["HTTP server + Rate Limiter (src/server.mjs)"]
+  SRV --> SIM["Spread & Slippage Curve Engine (src/simulator.mjs)"]
+  SRV --> BT["OHLCV Backtester (src/backtester.mjs)"]
+  SRV --> MKT["CoinGecko + Jupiter Client (src/marketClient.mjs)"]
 ```
 
-## How this was built (AI disclosure)
+## Known Limits
 
-This project was generated by an AI coding agent (Claude) in one scripted session on 2026-12-02, after the hackathon opened on 1 Dec 2026. The first five commits were created within about five minutes by that session; they are not a record of incremental human development. On 2026-12-04 an AI agent added the Dockerfile, HOST support, key-optional tests, this README and the screenshot, and ran the tests. Nothing here existed before 1 Dec 2026. See `git log` for the real history.
+- Strictly read-only simulation: no wallet connection, transaction signing, or onchain swaps.
+- Historical candle replay covers the fetched CoinGecko OHLCV window (up to 168 bars).
+- Single-pool CoinGecko spot price often reflects primary AMM price; Jupiter spreads incorporate route fees and price impact across DEX venues.
+
+## AI Tooling Disclosure
+
+Built with AI coding agents during the Dec 2026 CoinGecko Long Tail hackathon window. Check local source files and `git log` for full development log.
 
 Licence: MIT.

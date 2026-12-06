@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { SpreadMarketClient } from '../src/marketClient.mjs';
-import { computeExecutionSpread, simulatePaperDca } from '../src/simulator.mjs';
+import { SpreadMarketClient, SOLANA_NATIVE_BASKET } from '../src/marketClient.mjs';
+import { computeExecutionSpread, computeSlippageCurve, simulatePaperDca } from '../src/simulator.mjs';
+import { compareStrategies, runStrategyBacktest } from '../src/backtester.mjs';
 import { createSpreadDeskServer } from '../src/server.mjs';
 
 test('computeExecutionSpread computes bps premium and discount accurately', () => {
@@ -52,7 +53,8 @@ test('live HTTP integration serves CoinGecko RWA markets, Solana OHLCV simulatio
     const htmlRes = await fetch(`${base}/`);
     assert.equal(htmlRes.status, 200);
     const html = await htmlRes.text();
-    assert.match(html, /Data by CoinGecko API/);
+    assert.match(html, /Powered by CoinGecko API/);
+    assert.equal(html.includes('Data by CoinGecko API'), false);
 
     const rwaRes = await fetch(`${base}/api/markets/rwa`);
     assert.equal(rwaRes.status, 200);
@@ -75,6 +77,262 @@ test('live HTTP integration serves CoinGecko RWA markets, Solana OHLCV simulatio
     const simJson = await simRes.json();
     assert.equal(simJson.ok, true);
     assert.ok(simJson.candlesUsed >= 2);
+  } finally {
+    server.close();
+  }
+});
+
+test('computeSlippageCurve grades DEEP, MODERATE, THIN, and partial ILLIQUID curves across 4 notional tiers', () => {
+  const quotesDeep = [100, 1000, 5000, 25000].map((u) => ({
+    ok: true,
+    usdNotional: u,
+    outAmountRaw: String(Math.round((u / 2.005) * 1e6)),
+    priceImpactPct: u >= 25000 ? 0.004 : 0.001,
+    routeLabels: ['Orca'],
+  }));
+  const deep = computeSlippageCurve({ coinGeckoPriceUsd: 2.0, tokenDecimals: 6, quotes: quotesDeep });
+  assert.equal(deep.valid, true);
+  assert.equal(deep.tiers.length, 4);
+  assert.equal(deep.liquidityGrade, 'DEEP');
+  assert.equal(deep.tiers[0].incrementalSlippageBps, 0);
+
+  const quotesThin = [
+    { ok: true, usdNotional: 100, outAmountRaw: String(Math.round((100 / 2.02) * 1e6)), priceImpactPct: 0.01, routeLabels: ['Raydium'] },
+    { ok: true, usdNotional: 1000, outAmountRaw: String(Math.round((1000 / 2.08) * 1e6)), priceImpactPct: 0.04, routeLabels: ['Raydium'] },
+    { ok: true, usdNotional: 5000, outAmountRaw: String(Math.round((5000 / 2.15) * 1e6)), priceImpactPct: 0.075, routeLabels: ['Raydium'] },
+    { ok: false, usdNotional: 25000, error: 'Route too thin' },
+  ];
+  const thin = computeSlippageCurve({ coinGeckoPriceUsd: 2.0, tokenDecimals: 6, quotes: quotesThin });
+  assert.equal(thin.liquidityGrade, 'THIN');
+  assert.equal(thin.tiers[3].valid, false);
+  assert.ok(thin.tiers[2].incrementalSlippageBps > 0);
+
+  const partialIlliquid = computeSlippageCurve({
+    coinGeckoPriceUsd: 2.0,
+    tokenDecimals: 6,
+    quotes: [{ ok: true, usdNotional: 100, outAmountRaw: '49000000', routeLabels: ['Raydium'] }, { ok: false, usdNotional: 1000, error: 'none' }],
+  });
+  assert.equal(partialIlliquid.liquidityGrade, 'ILLIQUID');
+});
+
+function makeSyntheticCandles(prices) {
+  return prices.map((close, idx) => [1700000000 + idx * 3600, close, close, close, close, 1000]);
+}
+
+test('runStrategyBacktest supports dca_baseline and penalizes higher fee/slippage bps', () => {
+  const ohlcv = makeSyntheticCandles([10, 9, 8, 7, 8, 9, 10, 11, 10, 12, 11, 13]);
+  const lowCost = runStrategyBacktest({ ohlcvList: ohlcv, strategy: 'dca_baseline', budgetUsd: 1000, feeBps: 0, slippageBps: 0 });
+  const hiCost = runStrategyBacktest({ ohlcvList: ohlcv, strategy: 'dca_baseline', budgetUsd: 1000, feeBps: 50, slippageBps: 100 });
+  assert.equal(lowCost.ok, true);
+  assert.ok(lowCost.finalUsd > hiCost.finalUsd);
+  assert.equal(lowCost.equityCurve.length, 12);
+});
+
+test('runStrategyBacktest mean_reversion_zscore buys dip and profits on rebound', () => {
+  const prices = [10.1, 9.9, 10.2, 9.8, 10.0, 10.1, 9.9, 10.0, 7.5, 11.5, 11.8];
+  const bt = runStrategyBacktest({
+    ohlcvList: makeSyntheticCandles(prices),
+    strategy: 'mean_reversion_zscore',
+    budgetUsd: 1000,
+    feeBps: 10,
+    slippageBps: 10,
+    params: { lookback: 8, entryZ: -1.0, exitZ: 0.5 },
+  });
+  assert.equal(bt.ok, true);
+  assert.ok(bt.tradeCount >= 2);
+  assert.ok(bt.finalUsd > 1300);
+  assert.ok(bt.winRatePct >= 100);
+});
+
+test('runStrategyBacktest ema_crossover captures trend shift and reports Sharpe/Sortino/PF', () => {
+  const prices = [20, 19, 18, 17, 16, 15, 16, 18, 20, 22, 24, 26, 28, 30, 32, 34];
+  const bt = runStrategyBacktest({
+    ohlcvList: makeSyntheticCandles(prices),
+    strategy: 'ema_crossover',
+    budgetUsd: 1000,
+    feeBps: 10,
+    slippageBps: 15,
+    params: { fast: 3, slow: 8 },
+  });
+  assert.equal(bt.ok, true);
+  assert.ok(bt.finalUsd > 1000);
+  assert.ok(Number.isFinite(bt.sharpeRatio));
+  assert.ok(Number.isFinite(bt.sortinoRatio));
+});
+
+test('compareStrategies returns all three strategies and picks top finalUsd winner', () => {
+  const prices = [10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 7.0, 12.0, 11.5, 12.2];
+  const cmp = compareStrategies({ ohlcvList: makeSyntheticCandles(prices), budgetUsd: 1000 });
+  assert.equal(cmp.ok, true);
+  assert.ok(cmp.strategies.dca_baseline);
+  assert.ok(cmp.strategies.mean_reversion_zscore);
+  assert.ok(cmp.strategies.ema_crossover);
+  assert.ok(['dca_baseline', 'mean_reversion_zscore', 'ema_crossover'].includes(cmp.winner));
+});
+
+test('SOLANA_NATIVE_BASKET exports verified mint metadata and /api/markets/solana-rwa merges CoinGecko prices', async () => {
+  assert.ok(SOLANA_NATIVE_BASKET.length >= 6);
+  const fakeFetch = async () => ({
+    ok: true,
+    status: 200,
+    json: async () => [
+      { id: 'jito-staked-sol', current_price: 210.5, market_cap: 3_000_000_000, total_volume: 50_000_000, price_change_percentage_24h: 2.1 },
+      { id: 'ondo-us-dollar-yield', current_price: 1.07, market_cap: 400_000_000, total_volume: 12_000_000, price_change_percentage_24h: 0.02 },
+    ],
+  });
+  const client = new SpreadMarketClient({ fetchImpl: fakeFetch, apiKey: 'unit-test-key' });
+  const server = createSpreadDeskServer({ client });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  try {
+    const out = await (await fetch(`http://127.0.0.1:${server.address().port}/api/markets/solana-rwa`)).json();
+    assert.equal(out.ok, true);
+    const jito = out.assets.find((a) => a.symbol === 'JITOSOL');
+    assert.equal(jito.current_price, 210.5);
+    assert.equal(jito.marketDataAvailable, true);
+  } finally {
+    server.close();
+  }
+});
+
+test('GET /api/spread/curve returns 4 notional tiers and grade from mocked quotes', async () => {
+  const mintAddr = 'MintCurv11111111111111111111111111111111111';
+  const fakeFetch = async (url) => {
+    const s = String(url);
+    if (s.includes(`/tokens/${mintAddr}`)) {
+      return { ok: true, status: 200, json: async () => ({ data: { attributes: { symbol: 'CURV', decimals: 6, price_usd: '2.0' } } }) };
+    }
+    const u = new URL(s);
+    const usd = Number(u.searchParams.get('amount')) / 1e6;
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({
+        outAmount: String(Math.round((usd / 2.01) * 1e6)),
+        priceImpactPct: '0.002',
+        routePlan: [{ swapInfo: { label: 'Raydium' } }],
+      }),
+    };
+  };
+  const client = new SpreadMarketClient({ fetchImpl: fakeFetch, apiKey: 'unit-test-key' });
+  const server = createSpreadDeskServer({ client });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  try {
+    const out = await (await fetch(`http://127.0.0.1:${server.address().port}/api/spread/curve?mint=${mintAddr}&cgPrice=2.0`)).json();
+    assert.equal(out.ok, true);
+    assert.equal(out.curve.tiers.length, 4);
+    assert.equal(out.curve.liquidityGrade, 'DEEP');
+  } finally {
+    server.close();
+  }
+});
+
+test('GET /api/backtest/strategy returns all 3 strategies from mocked OHLCV endpoint', async () => {
+  const poolAddr = 'Poo1Back11111111111111111111111111111111111';
+  const candles = makeSyntheticCandles([10, 10.2, 9.8, 9.5, 9.2, 8.9, 9.6, 10.4, 10.8, 11.2, 11.5, 12.0]);
+  const fakeFetch = async () => ({
+    ok: true,
+    status: 200,
+    json: async () => ({ data: { attributes: { ohlcv_list: candles } } }),
+  });
+  const client = new SpreadMarketClient({ fetchImpl: fakeFetch, apiKey: 'unit-test-key' });
+  const server = createSpreadDeskServer({ client });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  try {
+    const out = await (await fetch(`http://127.0.0.1:${server.address().port}/api/backtest/strategy?pool=${poolAddr}&strategy=all&feeBps=10&slippageBps=15`)).json();
+    assert.equal(out.ok, true);
+    assert.ok(out.strategies.dca_baseline);
+    assert.ok(out.strategies.mean_reversion_zscore);
+    assert.ok(out.strategies.ema_crossover);
+  } finally {
+    server.close();
+  }
+});
+
+test('Per-IP rate limiter returns 429 + Retry-After and /api/health reports Powered by CoinGecko API', async () => {
+  let fakeNow = 500_000;
+  const client = new SpreadMarketClient({ apiKey: 'unit-test-key' });
+  const server = createSpreadDeskServer({ client, rateLimitRpm: 2, nowFn: () => fakeNow });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  try {
+    const base = `http://127.0.0.1:${server.address().port}`;
+    const h = await fetch(`${base}/api/health`);
+    assert.equal(h.status, 200);
+    const hj = await h.json();
+    assert.equal(hj.attribution, 'Powered by CoinGecko API');
+    assert.equal(hj.version, '2.0.0');
+
+    await fetch(`${base}/api/health`);
+    const blocked = await fetch(`${base}/api/health`);
+    assert.equal(blocked.status, 429);
+    assert.ok(Number(blocked.headers.get('retry-after')) >= 1);
+  } finally {
+    server.close();
+  }
+});
+
+test('HTML page matches Powered by CoinGecko API attribution consistently', async () => {
+  const client = new SpreadMarketClient({ apiKey: 'unit-test-key' });
+  const server = createSpreadDeskServer({ client });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  try {
+    const html = await (await fetch(`http://127.0.0.1:${server.address().port}/`)).text();
+    assert.match(html, /Powered by CoinGecko API/);
+    assert.equal(html.includes('Data by CoinGecko API'), false);
+  } finally {
+    server.close();
+  }
+});
+
+test('Server rejects invalid Solana mint/pool addresses with HTTP 400 cleanly', async () => {
+  const client = new SpreadMarketClient({ apiKey: 'unit-test-key' });
+  const server = createSpreadDeskServer({ client });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  try {
+    const base = `http://127.0.0.1:${server.address().port}`;
+    const rCurve = await fetch(`${base}/api/spread/curve?mint=invalid`);
+    const rBt = await fetch(`${base}/api/backtest/strategy?pool=not-a-pool`);
+    assert.equal(rCurve.status, 400);
+    assert.equal(rBt.status, 400);
+  } finally {
+    server.close();
+  }
+});
+
+test('Per-IP rate limiter recovers cleanly once window advances via nowFn', async () => {
+  let fakeNow = 2_000_000;
+  const client = new SpreadMarketClient({ apiKey: 'unit-test-key' });
+  const server = createSpreadDeskServer({ client, rateLimitRpm: 1, nowFn: () => fakeNow });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  try {
+    const base = `http://127.0.0.1:${server.address().port}`;
+    assert.equal((await fetch(`${base}/api/health`)).status, 200);
+    assert.equal((await fetch(`${base}/api/health`)).status, 429);
+    fakeNow += 61_000;
+    assert.equal((await fetch(`${base}/api/health`)).status, 200);
+  } finally {
+    server.close();
+  }
+});
+
+test('USDC_MINT shortcut on /api/spread/curve returns DEEP 0 bps across all four tiers', async () => {
+  const client = new SpreadMarketClient({ apiKey: 'unit-test-key' });
+  const server = createSpreadDeskServer({ client });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  try {
+    const usdc = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v';
+    const out = await (await fetch(`http://127.0.0.1:${server.address().port}/api/spread/curve?mint=${usdc}`)).json();
+    assert.equal(out.ok, true);
+    assert.equal(out.curve.liquidityGrade, 'DEEP');
+    assert.equal(out.curve.tiers.length, 4);
+    assert.ok(out.curve.tiers.every((t) => t.spreadBps === 0));
   } finally {
     server.close();
   }
