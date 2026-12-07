@@ -354,6 +354,12 @@ export function createSpreadDeskServer(options = {}) {
       }
 
       if ((req.method === 'GET' || req.method === 'POST') && p === '/api/simulate/dca') {
+        if (req.method === 'POST') {
+          const ct = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+          if (ct !== 'application/json') {
+            return sendJson(res, 415, { ok: false, error: 'Content-Type must be application/json' });
+          }
+        }
         const params = req.method === 'POST' ? await readJsonBody(req) : Object.fromEntries(url.searchParams);
         if (!params || typeof params !== 'object' || Array.isArray(params)) {
           return sendJson(res, 400, { ok: false, error: 'Request body must be a JSON object' });

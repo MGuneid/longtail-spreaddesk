@@ -528,6 +528,13 @@ test('Server rejects NaN query params (400), invalid strategy (400), malformed J
     });
     assert.equal(badJsonPost.status, 400);
 
+    const wrongCtPost = await fetch(`${base}/api/simulate/dca`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain' },
+      body: JSON.stringify({ pool: validAddr, budget: 1200 }),
+    });
+    assert.equal(wrongCtPost.status, 415);
+
     const nanJsonPost = await fetch(`${base}/api/simulate/dca`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
