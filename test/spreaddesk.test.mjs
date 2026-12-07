@@ -7,6 +7,7 @@ import { compareStrategies, runStrategyBacktest } from '../src/backtester.mjs';
 import { createSpreadDeskServer } from '../src/server.mjs';
 import { createRateLimiter } from '../src/rateLimit.mjs';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 
 test('computeExecutionSpread computes bps premium and discount accurately', () => {
@@ -580,4 +581,113 @@ test('Server rejects NaN query params (400), invalid strategy (400), malformed J
   assert.match(appJs, /tranches=\$\{encodeURIComponent\(tranches\)\}/);
   assert.match(appJs, /data-mint="\$\{esc\(a\.mint\)\}"/);
   assert.match(appJs, /&#39;/);
+});
+
+function httpJsonRequest(port, { method = 'GET', reqPath = '/api/health', headers = {}, body = null } = {}) {
+  return new Promise((resolve, reject) => {
+    const req = http.request({ host: '127.0.0.1', port, method, path: reqPath, headers }, (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => {
+        const text = Buffer.concat(chunks).toString('utf8');
+        resolve({ status: res.statusCode, text, json: JSON.parse(text) });
+      });
+    });
+    req.on('error', reject);
+    if (body) req.write(body);
+    req.end();
+  });
+}
+
+test('Server allows deployed HTTPS same-origin, SPACE_HOST, RENDER_EXTERNAL_URL, ALLOWED_ORIGINS, and rejects cross/insecure origins', async () => {
+  const client = new SpreadMarketClient({ apiKey: 'unit-test-key' });
+  const server = createSpreadDeskServer({
+    client,
+    allowedOrigins: ['https://owner-spreaddesk.hf.space'],
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const prevSpace = process.env.SPACE_HOST;
+  const prevRender = process.env.RENDER_EXTERNAL_URL;
+  const prevAllowed = process.env.ALLOWED_ORIGINS;
+  try {
+    const port = server.address().port;
+
+    const sameHttps = await httpJsonRequest(port, {
+      method: 'GET',
+      reqPath: '/api/health',
+      headers: {
+        Host: 'longtail-spreaddesk.onrender.com',
+        Origin: 'https://longtail-spreaddesk.onrender.com',
+      },
+    });
+    assert.equal(sameHttps.status, 200);
+
+    const sameHttpsPostValidation = await httpJsonRequest(port, {
+      method: 'POST',
+      reqPath: '/api/simulate/dca',
+      headers: {
+        Host: 'longtail-spreaddesk.onrender.com',
+        Origin: 'https://longtail-spreaddesk.onrender.com',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ pool: 'invalid-pool' }),
+    });
+    assert.equal(sameHttpsPostValidation.status, 400);
+
+    const crossHttps = await httpJsonRequest(port, {
+      method: 'GET',
+      reqPath: '/api/health',
+      headers: {
+        Host: 'longtail-spreaddesk.onrender.com',
+        Origin: 'https://evil.tld',
+      },
+    });
+    assert.equal(crossHttps.status, 403);
+
+    const insecureSameHost = await httpJsonRequest(port, {
+      method: 'GET',
+      reqPath: '/api/health',
+      headers: {
+        Host: 'longtail-spreaddesk.onrender.com',
+        Origin: 'http://longtail-spreaddesk.onrender.com',
+      },
+    });
+    assert.equal(insecureSameHost.status, 403);
+
+    const optAllowed = await httpJsonRequest(port, {
+      method: 'GET',
+      reqPath: '/api/health',
+      headers: {
+        Host: `127.0.0.1:${port}`,
+        Origin: 'https://owner-spreaddesk.hf.space',
+      },
+    });
+    assert.equal(optAllowed.status, 200);
+
+    process.env.SPACE_HOST = 'space-env-spreaddesk.hf.space';
+    process.env.RENDER_EXTERNAL_URL = 'https://env-spreaddesk.onrender.com';
+    process.env.ALLOWED_ORIGINS = 'https://custom.spreaddesk.example';
+
+    for (const origin of [
+      'https://space-env-spreaddesk.hf.space',
+      'https://env-spreaddesk.onrender.com',
+      'https://custom.spreaddesk.example',
+    ]) {
+      const r = await httpJsonRequest(port, {
+        method: 'GET',
+        reqPath: '/api/health',
+        headers: { Host: `127.0.0.1:${port}`, Origin: origin },
+      });
+      assert.equal(r.status, 200, `Expected ${origin} to be allowed`);
+    }
+  } finally {
+    if (prevSpace === undefined) delete process.env.SPACE_HOST;
+    else process.env.SPACE_HOST = prevSpace;
+    if (prevRender === undefined) delete process.env.RENDER_EXTERNAL_URL;
+    else process.env.RENDER_EXTERNAL_URL = prevRender;
+    if (prevAllowed === undefined) delete process.env.ALLOWED_ORIGINS;
+    else process.env.ALLOWED_ORIGINS = prevAllowed;
+    server.close();
+  }
 });
