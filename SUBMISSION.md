@@ -61,7 +61,7 @@ Prep: run `npm start` (or open `<LIVE_URL>`) at `1440px` width, `100%` zoom, sin
 
 Listing: `https://superteam.fun/earn/listing/long-tail-trading-and-financial-markets-with-coingecko-data`
 
-- **Public GitHub repository:** `https://github.com/<GITHUB_USER>/longtail-spreaddesk`
+- **Public GitHub repository:** `https://github.com/MGuneid/longtail-spreaddesk`
 - **Demo video (up to 3 minutes):** `<VIDEO_URL>`
 - **Project name and one-line pitch:**
   `LongTail SpreadDesk: measures real 4-tier Solana execution slippage ($100–$25k on Jupiter) vs CoinGecko spot price and benchmarks DCA, Mean-Reversion Z-Score, and EMA Crossover strategies on live OHLCV candles. Read-only and simulated. Live: <LIVE_URL>`
