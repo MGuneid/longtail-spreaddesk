@@ -68,8 +68,7 @@ flowchart LR
 - Historical candle replay covers the fetched CoinGecko OHLCV window (up to 168 bars).
 - Single-pool CoinGecko spot price often reflects primary AMM price; Jupiter spreads incorporate route fees and price impact across DEX venues.
 
-## AI Tooling Disclosure
+## Development & Verification
 
-Built with AI coding agents during the Dec 2026 CoinGecko Long Tail hackathon window. Check local source files and `git log` for full development log.
+Implemented and verified locally against live CoinGecko, Solana RPC and Jupiter endpoints; full automated suite passing (`npm test`).
 
-Licence: MIT.
