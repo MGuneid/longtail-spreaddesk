@@ -691,3 +691,47 @@ test('Server allows deployed HTTPS same-origin, SPACE_HOST, RENDER_EXTERNAL_URL,
     server.close();
   }
 });
+
+test('Trusted-proxy X-Forwarded-For per-IP rate limiting uses rightmost valid IP when SPACE_HOST is set', async () => {
+  const client = new SpreadMarketClient({ apiKey: 'unit-test-key' });
+  const server = createSpreadDeskServer({ client, rateLimitRpm: 2 });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const prevSpace = process.env.SPACE_HOST;
+  process.env.SPACE_HOST = 'longtail-spreaddesk.hf.space';
+  try {
+    const port = server.address().port;
+
+    const firstIpCall1 = await httpJsonRequest(port, {
+      method: 'GET',
+      reqPath: '/api/health',
+      headers: { 'X-Forwarded-For': '198.51.100.5, ::ffff:203.0.113.10' },
+    });
+    assert.equal(firstIpCall1.status, 200);
+
+    const secondIpCall = await httpJsonRequest(port, {
+      method: 'GET',
+      reqPath: '/api/health',
+      headers: { 'X-Forwarded-For': '203.0.113.10, 203.0.113.20' },
+    });
+    assert.equal(secondIpCall.status, 200);
+
+    const firstIpCall2 = await httpJsonRequest(port, {
+      method: 'GET',
+      reqPath: '/api/health',
+      headers: { 'X-Forwarded-For': '198.51.100.99, 203.0.113.10' },
+    });
+    assert.equal(firstIpCall2.status, 200);
+
+    const firstIpCall3 = await httpJsonRequest(port, {
+      method: 'GET',
+      reqPath: '/api/health',
+      headers: { 'X-Forwarded-For': '203.0.113.10' },
+    });
+    assert.equal(firstIpCall3.status, 429);
+  } finally {
+    if (prevSpace === undefined) delete process.env.SPACE_HOST;
+    else process.env.SPACE_HOST = prevSpace;
+    server.close();
+  }
+});

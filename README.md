@@ -8,6 +8,7 @@
 SpreadDesk v2 measures what trading long-tail Solana tokens and Solana-native RWAs/LSTs costs across four order sizes on Jupiter (`$100`, `$1,000`, `$5,000`, `$25,000`) compared against CoinGecko onchain spot pricing, then backtests three quantitative execution strategies over live OHLCV candles with configurable fee and slippage drag.
 
 ![LongTail SpreadDesk v2 slippage curve and strategy backtester](docs/screenshot-v2.png)
+![LongTail SpreadDesk Solana LST & RWA Desk](docs/screenshots/02-solana-rwa-desk.png)
 
 ## Capabilities
 
@@ -27,6 +28,13 @@ All CoinGecko calls run server-side using `COINGECKO_API_KEY` with a 60-second i
 - `/onchain/networks/solana/tokens/{mint}`
 - `/onchain/networks/solana/pools/{pool}/ohlcv/{minute|hour|day}`
 
+## How Solana is used
+
+- **CoinGecko Solana Onchain Telemetry:** Pool discovery, verified token decimals, spot pricing, and historical OHLCV candles are sourced from CoinGecko's Solana onchain endpoints (`/onchain/networks/solana/trending_pools`, `/tokens/{mint}`, `/pools/{pool}/ohlcv/{minute|hour|day}`).
+- **Verified Solana LST & RWA Mints:** The Solana LST & RWA Desk pairs CoinGecko market telemetry with verified Solana SPL mints (`JitoSOL`, `mSOL`, `bSOL`, `jupSOL`, `INF`, `USDY`, `PYUSD`).
+- **4-Tier Jupiter Lite Slippage Curves (`USDC -> Mint`):** Selecting any Solana pool or verified LST/RWA mint queries live four-tier Jupiter Lite quotes (`$100`, `$1,000`, `$5,000`, `$25,000`) to measure spread bps vs CoinGecko spot and incremental depth slippage.
+- **Strictly Read-Only Scope:** No wallet connection, no private keys, no transaction signing, and no onchain swaps; broad `tokenized-stock` and `real-world-assets-rwa` category tables display global CoinGecko market data.
+
 ## Run Locally
 
 Needs Node.js 24+ (zero external npm packages).
@@ -34,7 +42,7 @@ Needs Node.js 24+ (zero external npm packages).
 ```bash
 cp .env.example .env        # configure COINGECKO_API_KEY
 npm start                   # starts http://127.0.0.1:3102
-npm test                    # 21 local/HTTP checks (+ live check when COINGECKO_API_KEY is set)
+npm test                    # 22 local/HTTP checks (+ live check when COINGECKO_API_KEY is set)
 ```
 
 Optional environment variables: `PORT`, `HOST`, `RATE_LIMIT_RPM`, `ALLOWED_ORIGINS`.

@@ -22,7 +22,7 @@ Quoted token prices on Solana hide non-linear slippage across trade sizes and re
 ```bash
 cp .env.example .env
 npm start
-npm test          # 21/21 passing (0 fail, 0 skip)
+npm test          # 22/22 passing (0 fail, 0 skip)
 ```
 
 ## Deploy Config (Render Blueprint + Hugging Face Spaces Docker)
@@ -55,7 +55,7 @@ Prep: run `npm start` (or open `<LIVE_URL>`) at `1440px` width, `100%` zoom, sin
 | `0:20–1:00` | Click a deep pool and then a thinner pool in **Live Solana Pool vs. Jupiter Execution**. Point at the top spread banner and **Multi-Size Slippage Curve ($100 – $25k)** table + `Grade: DEEP/MODERATE/THIN/ILLIQUID` pill. | "Selecting a pool queries Jupiter USDC routes across $100, $1,000, $5,000, and $25,000 in parallel, showing effective fill price, spread in basis points vs CoinGecko spot, and incremental slippage as trade size scales." |
 | `1:00–1:50` | In **Paper Simulator & Quantitative Strategy Backtester**, adjust **Budget ($)**, **DCA Slices**, **Fee (bps)**, **Slip (bps)**, and **Timeframe**, then click **Run Backtest**. Inspect the multi-line SVG chart and comparison table (`DCA Baseline`, `Mean-Reversion Z`, `EMA Crossover`). | "Next we replay real CoinGecko OHLCV candles under explicit fee and slippage drag, comparing Lump Sum, DCA Baseline, Mean-Reversion Z-Score, and EMA Crossover across return, max drawdown, Sharpe, Sortino, win rate, and profit factor." |
 | `1:50–2:25` | Click the **Solana LST & RWA Desk** navigation tab. Highlight the verified **Solana-Native LST, RWA & Stable Basket (Mints + Live Markets)** rows (`JitoSOL`, `mSOL`, `bSOL`, `USDY`, `PYUSD`), then click a valid Solana mint row to jump straight back to its Jupiter slippage curve. Scroll briefly to show CoinGecko Tokenized Stocks & RWA category tables. | "Clicking any Solana LST or RWA mint jumps straight into its 4-tier Jupiter slippage curve, paired with CoinGecko's tokenized-stock and RWA market feeds." |
-| `2:25–2:45` | Switch to terminal: run `npm test` (`21/21 pass`). Point out README **Known Limits**. | "Strictly read-only simulation with zero external dependencies and 21 passing tests. Powered by CoinGecko API." |
+| `2:25–2:45` | Switch to terminal: run `npm test` (`22/22 pass`). Point out README **Known Limits**. | "Strictly read-only simulation with zero external dependencies and 22 passing tests. Powered by CoinGecko API." |
 
 ## Submission Form Answers (Superteam Earn — Trading & Financial Markets)
 

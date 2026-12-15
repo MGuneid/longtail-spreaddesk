@@ -4,6 +4,9 @@
   "description": "Solana RWA/LST & long-tail DEX multi-size slippage curve + OHLCV quantitative strategy backtester powered by CoinGecko API",
   "type": "module",
   "main": "src/server.mjs",
+  "engines": {
+    "node": ">=24.0.0"
+  },
   "scripts": {
     "start": "node src/server.mjs",
     "test": "node --test"
