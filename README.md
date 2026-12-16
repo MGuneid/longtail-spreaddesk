@@ -3,7 +3,7 @@
 **Hackathon:** CoinGecko "Long Tail" on Solana (Superteam Earn), track **Trading & Financial Markets**
 **Attribution:** [Powered by CoinGecko API](https://www.coingecko.com/en/api)
 **Live demo:** `<LIVE_URL>` *(deploy via `render.yaml` or `Dockerfile` / Hugging Face Spaces; see [`SUBMISSION.md`](SUBMISSION.md))*
-**Demo video:** `<VIDEO_URL>` *(2m 45s script and shot list in [`SUBMISSION.md`](SUBMISSION.md))*
+**Demo video:** https://youtu.be/D5_9ECmVIGs *(live walkthrough; shot list in [`SUBMISSION.md`](SUBMISSION.md))*
 
 SpreadDesk v2 measures what trading long-tail Solana tokens and Solana-native RWAs/LSTs costs across four order sizes on Jupiter (`$100`, `$1,000`, `$5,000`, `$25,000`) compared against CoinGecko onchain spot pricing, then backtests three quantitative execution strategies over live OHLCV candles with configurable fee and slippage drag.
 

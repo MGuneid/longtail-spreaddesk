@@ -4,7 +4,7 @@ Track: **Trading & Financial Markets** (CoinGecko "Long Tail" on Solana, Superte
 Deadline: 15 Dec 2026 23:59 UTC (4:59 PM Calgary)
 Attribution: [Powered by CoinGecko API](https://www.coingecko.com/en/api)
 Live demo slot: `<LIVE_URL>`
-Demo video slot: `<VIDEO_URL>`
+Demo video slot: https://youtu.be/D5_9ECmVIGs
 
 ## Summary
 
@@ -62,7 +62,7 @@ Prep: run `npm start` (or open `<LIVE_URL>`) at `1440px` width, `100%` zoom, sin
 Listing: `https://superteam.fun/earn/listing/long-tail-trading-and-financial-markets-with-coingecko-data`
 
 - **Public GitHub repository:** `https://github.com/MGuneid/longtail-spreaddesk`
-- **Demo video (up to 3 minutes):** `<VIDEO_URL>`
+- **Demo video (up to 3 minutes):** https://youtu.be/D5_9ECmVIGs
 - **Project name and one-line pitch:**
   `LongTail SpreadDesk: measures real 4-tier Solana execution slippage ($100–$25k on Jupiter) vs CoinGecko spot price and benchmarks DCA, Mean-Reversion Z-Score, and EMA Crossover strategies on live OHLCV candles. Read-only and simulated. Live: <LIVE_URL>`
 - **What role does CoinGecko API play in your project?**
